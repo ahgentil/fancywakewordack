@@ -91,6 +91,72 @@ usage: __main__.py [-h] [--name NAME] [--audio-input-device AUDIO_INPUT_DEVICE] 
 </details>
 
 <details>
+<summary><b>Spoken wake word acknowledgements</b></summary>
+
+| Parameter | Environment variable | Description | Default |
+| --- | --- | --- | --- |
+| `--wakeup-ack-config` | `WAKEUP_ACK_CONFIG` | JSON file with the spoken wake word acknowledgements: phrase lists per language and moment. A missing file keeps the usual chimes | `wakeup_ack.json` next to the preferences file |
+| `--wakeup-ack-cache-dir` | `WAKEUP_ACK_CACHE_DIR` | Directory for the generated TTS audio of the phrases | `wakeup_ack_cache` next to the configuration file |
+
+With a configuration file, the chime after the wake word (and optionally the sounds of a follow-up question and of the assistant thinking) is replaced by a randomly picked spoken phrase. Home Assistant generates the audio of every phrase with the **TTS of the voice assistant selected on the device** and LVA keeps it in the cache directory. A language without a phrase list keeps the chime for it — there is no fallback to another language. See [behavior.md](behavior.md#spoken-acknowledgements) for what happens when.
+
+The file is read at startup and again whenever it changes. It has these keys:
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | `true` (default) or `false` to turn the feature off without deleting the file |
+| `language` | `"auto"` (default) or a language code like `"pt"` to pin the language of the phrases |
+| `language_entity` | Entity id of a Home Assistant entity whose state is the current language code (for example a helper or a template sensor, see [behavior.md](behavior.md#spoken-acknowledgements)); the most reliable language source |
+| `entity_id` | Entity id of the assist satellite entity of this device (for example `assist_satellite.lva`); used to generate the audio |
+| `mode` | Which moments speak instead of their chime: `wakeup`, `continued_conversation` and `processing`, each `true` by default |
+| `lists` | The phrases: kind (`wakeup` or `processing`) → language → list of phrases |
+
+The language of a phrase is taken from the state of `language_entity` when it is set, otherwise from the pinned `language`, otherwise from the languages the detected wake word was trained for.
+
+The audio is generated while LVA is connected and Home Assistant accepts actions from the device (the ESPHome integration setting "Allow the device to perform Home Assistant actions"): every phrase once at the first start of the process, so a new voice of the assistant is picked up at the next restart of LVA, and afterwards only phrases whose audio is missing. Until it is there, the chime is played. Generating needs `entity_id`.
+
+Example `wakeup_ack.json`:
+
+```json
+{
+  "enabled": true,
+  "language": "auto",
+  "language_entity": "sensor.assist_language",
+  "entity_id": "assist_satellite.lva",
+  "mode": {
+    "wakeup": true,
+    "continued_conversation": true,
+    "processing": true
+  },
+  "lists": {
+    "wakeup": {
+      "pt": [
+        "Estou aqui", "Estou a ouvir", "Como posso ajudar?", "Sim, diz-me",
+        "Olá, tudo bem?", "Força, estou aqui", "Podes falar", "O que precisas?",
+        "Conta-me", "Sim, estou aqui", "Em que posso ajudar?", "O que se passa?",
+        "Olá! Como estás?", "Sim, estou a ouvir", "Estou por aqui", "Podes dizer",
+        "Sim, claro", "Precisas de alguma coisa?", "Diz-me o que precisas",
+        "Olá! Posso ajudar?", "Sim, continua", "Estou disponível para ajudar"
+      ],
+      "en": [
+        "Yes?", "I'm listening", "Go ahead", "How can I help?", "Hello!", "I'm here",
+        "Tell me", "I'm right here", "You can talk", "What do you need?",
+        "I'm here for you", "Go on", "What's going on?", "Need a hand?", "Tell me more",
+        "I'm right here for you", "You can say it", "I'm ready", "Do you need anything?",
+        "I'm following", "Tell me what you need", "I'm available to help"
+      ]
+    },
+    "processing": {
+      "pt": ["Um segundo", "Um momento", "Deixa comigo"],
+      "en": ["One second", "One moment", "On it"]
+    }
+  }
+}
+```
+
+</details>
+
+<details>
 <summary><b>Peripherals</b></summary>
 
 | Parameter | Environment variable | Description | Default |

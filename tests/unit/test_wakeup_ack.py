@@ -208,6 +208,105 @@ class TestSoundFor:
         assert ack.sound_for(MOMENT_WAKEUP, []) is None
 
 
+class TestConfigReload:
+    def test_changes_apply_on_the_next_sound(self, tmp_path):
+        ack = make_ack(tmp_path, config={"language": "pt", "lists": {"wakeup": {"pt": ["Olá"]}}})
+        (tmp_path / "wakeup_ack.json").write_text(json.dumps({"language": "pt", "lists": {"wakeup": {"pt": ["Boa noite"]}}}), encoding="utf-8")
+
+        assert ack.check_reload() is True
+        assert ack.selector.pick(LIST_KIND_WAKEUP, entity_language="pt") == ("pt", "Boa noite")
+
+    def test_unchanged_file_is_not_reloaded(self, tmp_path):
+        ack = make_ack(tmp_path)
+
+        assert ack.check_reload() is False
+
+    def test_broken_file_keeps_the_configuration(self, tmp_path):
+        ack = make_ack(tmp_path)
+        (tmp_path / "wakeup_ack.json").write_text("{broken", encoding="utf-8")
+
+        assert ack.check_reload() is False
+        assert ack.selector.pick(LIST_KIND_WAKEUP, entity_language="pt") is not None
+
+    def test_disabled_file_turns_the_feature_off(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "pt", "Estou aqui"), (LIST_KIND_WAKEUP, "pt", "Estou a ouvir")])
+        ack.entity_language = "pt"
+        (tmp_path / "wakeup_ack.json").write_text(json.dumps({"enabled": False}), encoding="utf-8")
+
+        assert ack.check_reload() is True
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None
+
+    def test_no_file_no_reload(self, tmp_path):
+        ack = WakeupAck(AckConfig.from_dict(CONFIG), tmp_path / "cache")
+
+        assert ack.check_reload() is False
+
+
+class TestProcessingAndContinuedAcks:
+    def test_processing_ack_replaces_the_thinking_sound(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        ack = make_ack(tmp_path, config={"language": "en", "lists": {"processing": {"en": ["On it"]}}}, plant=[(LIST_KIND_PROCESSING, "en", "On it")])
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack, "available_wake_words": {}})
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        played = sat.state.tts_player.play.call_args.args[0]
+        assert played.startswith(str(ack.cache_dir))
+
+    def test_processing_falls_back_to_the_chime(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        ack = make_ack(tmp_path, config={"language": "en", "lists": {"processing": {"en": ["On it"]}}})
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack, "available_wake_words": {}})
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.processing_sound
+
+    def test_nothing_plays_when_the_thinking_sound_is_off(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        ack = make_ack(tmp_path, config={"language": "en", "lists": {"processing": {"en": ["On it"]}}}, plant=[(LIST_KIND_PROCESSING, "en", "On it")])
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack, "available_wake_words": {}})
+        sat.state.thinking_sound_enabled = False
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_continued_conversation_ack_replaces_the_sound(self, tmp_path):
+        ack = make_ack(tmp_path, config={"language": "en", "lists": {"wakeup": {"en": ["Still here"]}}}, plant=[(LIST_KIND_WAKEUP, "en", "Still here")])
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+
+        self.run_follow_up(sat)
+
+        played = sat.state.tts_player.play.call_args.args[0]
+        assert played.startswith(str(ack.cache_dir))
+
+    def test_continued_conversation_falls_back_to_its_sound(self, tmp_path):
+        ack = make_ack(tmp_path, config={"language": "en", "lists": {"wakeup": {"en": ["Still here"]}}})
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.state.continue_conversation_sound_enabled = True
+        sat.state.continue_conversation_sound = "/sounds/continue.flac"
+
+        self.run_follow_up(sat)
+
+        assert sat.state.tts_player.play.call_args.args[0] == "/sounds/continue.flac"
+
+    def run_follow_up(self, sat):
+        """Run the delay after a reply in which Home Assistant asked a follow-up question."""
+        from unittest.mock import MagicMock, patch
+
+        sat.send_messages = MagicMock()
+        sat._continue_conversation = True
+        with patch("linux_voice_assistant.satellite.threading.Timer") as timer:
+            sat._tts_finished()
+        timer.call_args.args[1]()
+
+
 class TestSatelliteIntegration:
     def test_wakeup_plays_the_spoken_ack(self, tmp_path):
         from unittest.mock import MagicMock

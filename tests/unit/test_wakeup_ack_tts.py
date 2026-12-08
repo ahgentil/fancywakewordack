@@ -1,5 +1,6 @@
 """Unit tests for generating the TTS audio of the wake word acknowledgement phrases."""
 
+import json
 import time
 from unittest.mock import MagicMock
 
@@ -216,3 +217,20 @@ class TestSatelliteGeneration:
 
         assert list(sat.handle_message(VoiceAssistantAnnounceRequest(text="Sim?", media_id="http://ha.lan/api/tts_proxy/b.mp3"))) == []
         sat.state.tts_player.play.assert_called_once()  # "Sim?" is a real announcement again
+
+    def test_a_configuration_change_generates_the_new_phrases(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("linux_voice_assistant.wakeup_ack_tts.download", lambda url: b"audio")
+        config = {"entity_id": "assist_satellite.lva", "language": "en", "lists": {"wakeup": {"en": ["One"]}}}
+        ack = make_ack(tmp_path, config=config)
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+
+        list(sat.handle_message(SubscribeHomeassistantServicesRequest()))
+        list(sat.handle_message(VoiceAssistantAnnounceRequest(text="One", media_id="http://ha.lan/api/tts_proxy/a.mp3")))
+        assert wait_until(lambda: find_cached_audio(ack.cache_dir, "wakeup", "en", "One") is not None)
+
+        (tmp_path / "wakeup_ack.json").write_text(json.dumps({**config, "lists": {"wakeup": {"en": ["One", "Two"]}}}), encoding="utf-8")
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+
+        texts = [{m.key: m.value for m in action.data}.get("message") for action in self.sent_actions(sat)]
+        assert texts == ["One", "Two"]

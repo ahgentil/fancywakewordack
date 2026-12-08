@@ -187,18 +187,22 @@ class PhraseSelector:
 class WakeupAck:
     """Plays a spoken acknowledgement instead of the wake-word chime."""
 
-    def __init__(self, config: AckConfig, cache_dir: Path, entity_language: Optional[str] = None) -> None:
+    def __init__(self, config: AckConfig, cache_dir: Path, config_path: Optional[Path] = None, entity_language: Optional[str] = None) -> None:
         """
         :param config: The acknowledgement configuration.
         :param cache_dir: Directory holding the generated TTS audio files.
+        :param config_path: The configuration file, watched for changes by :meth:`check_reload`.
         :param entity_language: Language code the configured Home Assistant entity reports. Kept current by the caller.
         """
         self.config = config
         self.cache_dir = cache_dir
+        self.config_path = config_path
+        self.enabled = True
         self.entity_language = entity_language
         self.selector = PhraseSelector(config)
         # The phrases were regenerated with the current TTS voices once in this process, see wakeup_ack_tts.py
         self.tts_bootstrap_done = False
+        self._config_raw = _read_config_file(config_path)
 
     @classmethod
     def load(cls, config_path: Path, cache_dir: Optional[Path] = None) -> Optional["WakeupAck"]:
@@ -208,19 +212,13 @@ class WakeupAck:
         :param cache_dir: Directory for the generated TTS audio, next to the configuration by default.
         :return: The feature, or None when it is not configured or disabled.
         """
-        if not config_path.exists():
+        raw = _read_config_file(config_path)
+        if raw is None:
             _LOGGER.debug("No wakeup acknowledgement configuration at %s, keeping the wake-word chime", config_path)
             return None
 
-        try:
-            with open(config_path, "r", encoding="utf-8") as config_file:
-                data = json.load(config_file)
-        except (OSError, json.JSONDecodeError) as err:
-            _LOGGER.warning("Cannot read the wakeup acknowledgement configuration %s: %s", config_path, err)
-            return None
-
-        if not isinstance(data, dict):
-            _LOGGER.warning("The wakeup acknowledgement configuration %s must contain a JSON object", config_path)
+        data = _parse_config(raw, config_path)
+        if data is None:
             return None
 
         if not data.get("enabled", True):
@@ -230,7 +228,31 @@ class WakeupAck:
         if cache_dir is None:
             cache_dir = config_path.parent / "wakeup_ack_cache"
 
-        return cls(AckConfig.from_dict(data), cache_dir)
+        return cls(AckConfig.from_dict(data), cache_dir, config_path=config_path)
+
+    def check_reload(self) -> bool:
+        """
+        Reload the configuration file when its content changed. Changes apply to the next
+        moment; a broken or unreadable file keeps the current configuration.
+        :return: True when the configuration was reloaded.
+        """
+        if self.config_path is None:
+            return False
+
+        raw = _read_config_file(self.config_path)
+        if raw is None or raw == self._config_raw:
+            return False
+        self._config_raw = raw
+
+        data = _parse_config(raw, self.config_path)
+        if data is None:
+            return False
+
+        self.enabled = bool(data.get("enabled", True))
+        self.config = AckConfig.from_dict(data)
+        self.selector = PhraseSelector(self.config)
+        _LOGGER.info("Reloaded the wake word acknowledgement configuration %s", self.config_path)
+        return True
 
     def sound_for(self, moment: str, detected_languages: Sequence[str] = ()) -> Optional[str]:
         """
@@ -239,7 +261,7 @@ class WakeupAck:
         :param detected_languages: ``trained_languages`` of the detected wake word.
         :return: A path to play, or None when the caller should fall back to its sound.
         """
-        if not self.config.mode.get(moment, True):
+        if not self.enabled or not self.config.mode.get(moment, True):
             return None
 
         kind = LIST_KIND_FOR_MOMENT.get(moment)
@@ -259,6 +281,37 @@ class WakeupAck:
 
         _LOGGER.debug("Playing wake acknowledgement %r (%s): %s", phrase, language, audio)
         return str(audio)
+
+
+def _read_config_file(config_path: Optional[Path]) -> Optional[bytes]:
+    """
+    The content of the configuration file, or None when it cannot be read.
+    :param config_path: Path of the wakeup acknowledgement JSON file, if any.
+    """
+    if config_path is None:
+        return None
+    try:
+        return config_path.read_bytes()
+    except OSError:
+        return None
+
+
+def _parse_config(raw: bytes, config_path: Path) -> Optional[Dict[str, Any]]:
+    """
+    The parsed content of the configuration file, or None when it is broken.
+    :param raw: Content of the configuration file.
+    :param config_path: Path of the file, for the warning.
+    """
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as err:
+        _LOGGER.warning("Cannot read the wake word acknowledgement configuration %s: %s", config_path, err)
+        return None
+
+    if not isinstance(data, dict):
+        _LOGGER.warning("The wake word acknowledgement configuration %s must contain a JSON object", config_path)
+        return None
+    return data
 
 
 def _string(value: Any, default: str, name: str) -> str:

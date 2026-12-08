@@ -213,6 +213,14 @@ if [ -n "${PROCESSING_SOUND}" ]; then
   EXTRA_ARGS+=( "--processing-sound" "$PROCESSING_SOUND" )
 fi
 
+if [ -n "${WAKEUP_ACK_CONFIG}" ]; then
+  EXTRA_ARGS+=( "--wakeup-ack-config" "$WAKEUP_ACK_CONFIG" )
+fi
+
+if [ -n "${WAKEUP_ACK_CACHE_DIR}" ]; then
+  EXTRA_ARGS+=( "--wakeup-ack-cache-dir" "$WAKEUP_ACK_CACHE_DIR" )
+fi
+
 if [ -n "${MUTE_SOUND}" ]; then
   EXTRA_ARGS+=( "--mute-sound" "$MUTE_SOUND" )
 fi

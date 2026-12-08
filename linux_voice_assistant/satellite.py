@@ -74,7 +74,7 @@ from .wake_word.wake_word_detection import has_active_wake_word, stored_slot_sen
 from .wake_word.wake_word_download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
-from .wakeup_ack import MOMENT_WAKEUP
+from .wakeup_ack import MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
 from .wakeup_ack_tts import AckTtsGenerator
 
 _LOGGER = logging.getLogger(__name__)
@@ -633,13 +633,13 @@ class VoiceSatelliteProtocol(APIServer):
             self._emit(LVAEvent.THINKING)
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
-                processing = getattr(self.state, "processing_sound", None)
+                processing = self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
                 if processing:
                     _LOGGER.debug("Playing processing sound: %s", processing)
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    self.state.tts_player.play(self.state.processing_sound)
+                    self.state.tts_player.play(processing)
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -921,17 +921,30 @@ class VoiceSatelliteProtocol(APIServer):
         Spoken acknowledgement for a wake word detection, or the wakeup chime.
         :param detection: Detection result, giving the trained languages of the wake word.
         """
+        return self._ack_sound(MOMENT_WAKEUP, detection) or self.state.wakeup_sound
+
+    def _ack_sound(self, moment: str, detection: Optional[DetectionResult] = None) -> Optional[str]:
+        """
+        Spoken acknowledgement of a moment, see wakeup_ack.py. Reloads the configuration
+        when its file changed and then generates the audio of any new phrase.
+        :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
+        :param detection: Detection result, giving the trained languages of the wake word.
+        """
         ack = self.state.wakeup_ack
-        if ack is not None:
-            detected_languages: List[str] = []
-            if detection is not None:
-                wake_word = self.state.available_wake_words.get(detection.wake_word_id)
-                if wake_word is not None:
-                    detected_languages = wake_word.trained_languages
-            sound = ack.sound_for(MOMENT_WAKEUP, detected_languages)
-            if sound is not None:
-                return sound
-        return self.state.wakeup_sound
+        if ack is None:
+            return None
+
+        if ack.check_reload():
+            _LOGGER.info("The wake word acknowledgement configuration changed, generating the audio of new phrases")
+            self._stop_ack_tts_generation()
+            self._start_ack_tts_generation()
+
+        detected_languages: List[str] = []
+        if detection is not None:
+            wake_word = self.state.available_wake_words.get(detection.wake_word_id)
+            if wake_word is not None:
+                detected_languages = wake_word.trained_languages
+        return ack.sound_for(moment, detected_languages)
 
     def _handle_home_assistant_state(self, msg: HomeAssistantStateResponse) -> None:
         """
@@ -1055,16 +1068,20 @@ class VoiceSatelliteProtocol(APIServer):
                     self.unduck()
                     return
 
-                if not (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound):
+                sound = self._ack_sound(MOMENT_CONTINUED_CONVERSATION)
+                if sound is None and self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound:
+                    sound = self.state.continue_conversation_sound
+
+                if not sound:
                     self._send_continued_conversation_request()
                 elif self.state.listen_during_wake_sound:
                     _LOGGER.debug("Playing continued conversation sound while listening (listen_during_wake_sound enabled)")
-                    self.state.tts_player.play(self.state.continue_conversation_sound)
+                    self.state.tts_player.play(sound)
                     self._send_continued_conversation_request()
                 else:
                     # The sound plays first, so the microphone does not stream it back to Home Assistant
                     _LOGGER.debug("Playing continued conversation sound before listening")
-                    self.state.tts_player.play(self.state.continue_conversation_sound, done_callback=self._on_continued_conversation_sound_finished)
+                    self.state.tts_player.play(sound, done_callback=self._on_continued_conversation_sound_finished)
 
             threading.Timer(self.state.continue_conversation_delay, _start_continued_conversation).start()
         elif pipeline_ended and self.state.pipeline_ended_sound:

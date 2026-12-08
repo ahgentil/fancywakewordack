@@ -10,6 +10,7 @@ For the list of Home Assistant entities see [configuration.md](configuration.md)
 
 - [Basics: three audio channels](#basics-three-audio-channels)
 - [Talking to the assistant](#talking-to-the-assistant)
+- [Spoken acknowledgements](#spoken-acknowledgements)
 - [Music and media playback](#music-and-media-playback)
   - [Sendspin player](#sendspin-player)
 - [Announcements](#announcements)
@@ -93,6 +94,17 @@ Details:
 - **No wake word active.** When both wake word selects in Home Assistant are set to *No wake word*, no wake word starts the assistant, and LVA keeps running without any load. A button cannot start listening either, as it does not while muted. The stored wake words are then empty, so after a restart the default wake words (`--wake-model`) are active again.
 - **Default wake words.** `--wake-model` fills the first slot and `--wake-model-2` the second one, but only while no wake words are stored yet (first start, or after the preferences file was removed) or none of the stored wake words can be loaded (for example a custom wake word whose file was deleted). The default wake words then replace the stored ones in `preferences.json`. Once the active wake words are stored, the choice made in Home Assistant is kept and both options are ignored. Without `--wake-model-2` (the default), only one wake word is active. If it is unknown, fails to load or is the same as the first wake word, it is skipped with a log message and the assistant starts with one wake word.
 - **Default wake words in Home Assistant.** When Home Assistant sets the device up, its wake word selects miss the first configuration handshake and show *No wake word*, although the default wake word is active. So whenever LVA starts with its default wake words (nothing stored, or none of the stored wake words could be loaded), it goes through the same steps as after a rename (see *Reloading the wake word list in Home Assistant*): it closes the connection 1 s after the next handshake, and in the handshake after that it reports only the first active wake word, so Home Assistant shows it in its first select. This is stored in `preferences.json` until done, so it also works if LVA restarts before Home Assistant sets the device up. With `--wake-model-2`, the second select stays at *No wake word* while LVA listens for both, and a warning says to choose it again. If the device was already set up in Home Assistant, this only means one extra reconnect after such a start.
+
+---
+
+## Spoken acknowledgements
+
+With a wake word acknowledgement configuration (`--wakeup-ack-config`, `WAKEUP_ACK_CONFIG`, see [configuration.md](configuration.md#spoken-wake-word-acknowledgements)) the sounds that acknowledge a spoken moment are replaced by a randomly picked spoken phrase: the chime after the **wake word**, optionally the sound of a **continued conversation** (the assistant listens again after a reply) and the **processing** sound (the assistant thinks). The same phrase is never spoken twice in a row. Without the configuration file, or without audio for the language in use, the usual sounds play — nothing else changes.
+
+- **The voice is the one of the selected assistant.** Home Assistant generates the audio of every phrase with the TTS of the voice assistant selected on the device (its *Pipeline* selection), so the acknowledgement answers in the voice and language the conversation uses, and follows a change of the assistant.
+- **The phrase language.** The language of a phrase comes from the state of `language_entity` when one is configured (an entity in Home Assistant whose state is the language code, for example a helper that the user switches or a template sensor derived from the *Pipeline* select entity of the device), otherwise from a pinned `language` in the configuration, otherwise from the languages the detected wake word was trained for. `pt-BR` and `pt` are the same language for this. A language whose list has no phrases keeps the chime for those moments — there is no fallback to another language.
+- **The audio is generated in the background.** LVA asks Home Assistant to announce every phrase (`assist_satellite.announce` on the entity given as `entity_id`) and keeps the audio in the cache directory (`--wakeup-ack-cache-dir`, `WAKEUP_ACK_CACHE_DIR`), without playing it. This happens while Home Assistant accepts actions from the device: every phrase once at the first start of LVA (so a new voice of the assistant is picked up at the next restart), afterwards only phrases whose audio is missing. Until a phrase has its audio, the usual sound plays — a wake word is never delayed by the feature.
+- **Changing the configuration.** The file is read at startup and again whenever it changes. New phrases are generated at once while LVA is connected; removed ones are simply no longer spoken. Setting `enabled` to `false` turns the feature off without deleting the file.
 
 ---
 
