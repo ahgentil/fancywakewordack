@@ -21,7 +21,6 @@ from tests.unit.conftest import make_satellite
 
 CONFIG = {
     "language": "auto",
-    "fallback_language": "en",
     "lists": {
         "wakeup": {"pt": ["Estou aqui", "Estou a ouvir"], "en": ["Yes?", "I'm listening"]},
         "processing": {"pt": ["Um segundo"], "en": ["One second"]},
@@ -81,7 +80,6 @@ class TestConfigLoad:
     def test_defaults_and_unknown_keys(self):
         config = AckConfig.from_dict({"language": "pt", "bogus": 1, "mode": {"wakeup": False, "bogus": True}})
         assert config.language == "pt"
-        assert config.fallback_language == "en"
         assert config.mode["wakeup"] is False
         assert config.mode["continued_conversation"] is True
 
@@ -109,13 +107,23 @@ class TestPhraseLanguage:
         config = AckConfig.from_dict(CONFIG)
         assert self.pick(config, detected_languages=["pt", "en"])[0] == "pt"
 
-    def test_other_language_falls_back_to_english(self):
+    def test_language_without_a_list_plays_the_chime(self):
         config = AckConfig.from_dict(CONFIG)
-        assert self.pick(config, entity_language="de")[0] == "en"
+        assert self.pick(config, entity_language="de") is None
 
-    def test_fallback_language_without_anything(self):
+    def test_entity_language_without_a_list_is_authoritative(self):
+        # The language of the assistant decides: a French assistant gets no acknowledgement
+        # instead of the English phrases of the pinned language.
+        config = AckConfig.from_dict({**CONFIG, "language": "pt"})
+        assert self.pick(config, entity_language="fr") is None
+
+    def test_no_language_source_plays_the_chime(self):
         config = AckConfig.from_dict(CONFIG)
-        assert self.pick(config)[0] == "en"
+        assert self.pick(config) is None
+
+    def test_wake_word_languages_are_tried_in_order(self):
+        config = AckConfig.from_dict(CONFIG)
+        assert self.pick(config, detected_languages=["nl", "en"])[0] == "en"
 
     def test_language_codes_match_across_regions(self):
         config = AckConfig.from_dict(CONFIG)
@@ -157,7 +165,7 @@ class TestCachedAudio:
     def test_language_of_the_list_is_used_for_the_cache_key(self, tmp_path):
         config = {"lists": {"wakeup": {"pt-BR": ["Olá"]}}}
         ack = make_ack(tmp_path, config=config, plant=[(LIST_KIND_WAKEUP, "pt-BR", "Olá")])
-        assert ack.sound_for(MOMENT_WAKEUP, []) is None  # "auto" resolves to en, which has no list
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None  # no language source: the chime, not the pt-BR list
         ack.entity_language = "pt"
         assert ack.sound_for(MOMENT_WAKEUP, []) is not None
 
@@ -184,10 +192,12 @@ class TestSoundFor:
 
     def test_continued_conversation_reuses_the_wakeup_phrases(self, tmp_path):
         ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "en", "Yes?"), (LIST_KIND_WAKEUP, "en", "I'm listening")])
+        ack.entity_language = "en"
         assert ack.sound_for(MOMENT_CONTINUED_CONVERSATION, []) is not None
 
     def test_processing_uses_its_own_list(self, tmp_path):
         ack = make_ack(tmp_path, plant=[(LIST_KIND_PROCESSING, "en", "One second")])
+        ack.entity_language = "en"
         assert ack.sound_for(MOMENT_PROCESSING, []) is not None
         assert ack.sound_for(MOMENT_WAKEUP, []) is None
 

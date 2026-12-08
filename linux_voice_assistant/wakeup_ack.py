@@ -33,7 +33,6 @@ LIST_KIND_FOR_MOMENT = {
 }
 
 AUTO_LANGUAGE = "auto"
-DEFAULT_FALLBACK_LANGUAGE = "en"
 
 
 def normalize_language(language: str) -> str:
@@ -75,7 +74,6 @@ class AckConfig:
 
     language: str = AUTO_LANGUAGE  # "auto" or a language code to pin
     language_entity: Optional[str] = None  # Home Assistant entity exposing the language code
-    fallback_language: str = DEFAULT_FALLBACK_LANGUAGE
     entity_id: Optional[str] = None  # assist_satellite entity of this device, used when generating TTS
     mode: Dict[str, bool] = field(default_factory=lambda: {moment: True for moment in MOMENTS})
     lists: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)  # phrase list kind -> language -> phrases
@@ -86,7 +84,7 @@ class AckConfig:
         Build the configuration from the parsed JSON file, ignoring keys this version does not know.
         :param data: Parsed content of the configuration file.
         """
-        known_keys = {"enabled", "language", "language_entity", "fallback_language", "entity_id", "mode", "lists"}
+        known_keys = {"enabled", "language", "language_entity", "entity_id", "mode", "lists"}
         unknown_keys = sorted(set(data) - known_keys)
         if unknown_keys:
             _LOGGER.warning("Ignoring unknown wakeup acknowledgement settings: %s", ", ".join(unknown_keys))
@@ -94,7 +92,6 @@ class AckConfig:
         config = cls()
         config.language = _string(data.get("language"), config.language, "language")
         config.language_entity = _optional_string(data.get("language_entity"), "language_entity")
-        config.fallback_language = _string(data.get("fallback_language"), config.fallback_language, "fallback_language")
         config.entity_id = _optional_string(data.get("entity_id"), "entity_id")
         config.mode = _modes(data.get("mode"))
         config.lists = _lists(data.get("lists"))
@@ -134,16 +131,18 @@ class PhraseSelector:
 
     def pick(self, kind: str, detected_languages: Sequence[str] = (), entity_language: Optional[str] = None) -> Optional[Tuple[str, str]]:
         """
-        A random phrase of a phrase list kind, with its language. The first language with
-        a list wins: the language entity, the pinned configuration language, the
-        languages of the detected wake word, the fallback language (the default for any
-        other language).
+        A random phrase of a phrase list kind, with its language. The language comes from
+        the first source that has one: the language entity, the pinned configuration
+        language, the languages of the detected wake word. A language without a phrase
+        list plays no acknowledgement (the caller keeps its chime) — there is no
+        fallback to another language.
         :param kind: Phrase list kind, ``wakeup`` or ``processing``.
         :param detected_languages: ``trained_languages`` of the detected wake word.
         :param entity_language: Current state of the configured language entity, if any.
         :return: The language key of the used list and the phrase, or None when no list has phrases.
         """
-        for language in self._language_candidates(detected_languages, entity_language):
+        candidates = self._language_candidates(detected_languages, entity_language)
+        for language in candidates:
             found = self._config.list_for(kind, language)
             if found is None:
                 continue
@@ -153,28 +152,27 @@ class PhraseSelector:
                 continue
 
             previous = self._last_phrase.get(kind)
-            candidates = [phrase for phrase in phrases if phrase != previous] or phrases
-            phrase = self._rng.choice(candidates)
+            choices = [phrase for phrase in phrases if phrase != previous] or phrases
+            phrase = self._rng.choice(choices)
             self._last_phrase[kind] = phrase
             return list_language, phrase
 
-        _LOGGER.debug("No %s phrase list for any of %s", kind, self._language_candidates(detected_languages, entity_language))
+        _LOGGER.debug("No %s phrase list for any of %s", kind, candidates)
         return None
 
     def _language_candidates(self, detected_languages: Sequence[str], entity_language: Optional[str]) -> List[str]:
         """
-        Languages to try for a pick, best source first.
+        The languages to try for a pick. The language entity and the pinned configuration
+        language are authoritative: when one of them speaks, the wake word languages are
+        not consulted.
         :param detected_languages: ``trained_languages`` of the detected wake word.
         :param entity_language: Current state of the configured language entity, if any.
         """
-        candidates: List[str] = []
         if entity_language:
-            candidates.append(entity_language)
+            return [entity_language]
         if self._config.language != AUTO_LANGUAGE:
-            candidates.append(self._config.language)
-        candidates.extend(detected_languages)
-        candidates.append(self._config.fallback_language)
-        return candidates
+            return [self._config.language]
+        return list(detected_languages)
 
 
 class WakeupAck:

@@ -72,7 +72,6 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
     "enabled": true,
     "language": "auto",
     "language_entity": "input_select.assist_language",
-    "fallback_language": "en",
     "entity_id": "assist_satellite.lva",
     "mode": { "wakeup": true, "continued_conversation": true, "processing": true },
     "lists": {
@@ -83,7 +82,7 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
   ```
 
 - **`PhraseSelector`** — random pick, never the same phrase twice in a row. Language is
-  resolved per pick, in this order (first hit wins):
+  resolved per pick from the first source that has one:
   1. **`language_entity`** (recommended): the state of an HA entity that exposes the
      current language code — a helper (`input_select.assist_language`) or template
      sensor the user creates (see below). LVA subscribes to it over the ESPHome
@@ -91,10 +90,13 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
      `HomeAssistantStateResponse`, api.proto), so the pick follows the assistant live
      and needs no token or polling.
   2. **`language`** in the config when pinned to a code (e.g. `"pt"`).
-  3. **Wake word heuristic**: `trained_languages` of the detected wake word
-     intersected with the configured lists.
-  4. **`fallback_language`** (default `"en"`) — also used when the resolved language
-     has no list ("default to en for any other language").
+  3. **Wake word heuristic**: `trained_languages` of the detected wake word,
+     tried in order.
+
+  The entity and the pinned language are authoritative: when one of them speaks, the
+  wake word languages are not consulted. A language without a phrase list plays no
+  acknowledgement — the moment keeps its default chime. There is no fallback to
+  another language (e.g. no English default).
 
   Normalisation: `"pt-BR"` → `"pt"` (first subtag), matched against the list keys.
 
@@ -139,6 +141,7 @@ cached file → regenerate in background → chime. Listening always starts on t
 |---|---|
 | v0.1.0 | Fork setup + this plan (this commit) |
 | v0.2.0 | Core: `AckConfig`, `PhraseSelector`, `wakeup()` integration, chime fallback, unit tests |
+| v0.2.1 | A language without a phrase list plays the chime; no fallback to an English (or other) list |
 | v0.3.0 | Language entity subscription (ESPHome state subscription) + full language resolution chain, unit tests |
 | v0.4.0 | `AckTtsCache` + `AckTtsGenerator` (announce capture over the action channel), startup pre-generation, unit tests |
 | v0.5.0 | Processing + continued-conversation acks, config reload, Docker/env wiring, `docs/behavior.md` + `docs/configuration.md` |
