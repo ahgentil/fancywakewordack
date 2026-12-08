@@ -72,6 +72,7 @@ from .wake_word.wake_word_detection import has_active_wake_word, stored_slot_sen
 from .wake_word.wake_word_download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
+from .wakeup_ack import MOMENT_WAKEUP
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -874,13 +875,14 @@ class VoiceSatelliteProtocol(APIServer):
         self._emit(LVAEvent.WAKE_WORD_DETECTED, self._detection_event_data(detection))
         self.duck()
         self.state.timer_alarm.stop_ringing(report_idle=False)
+        wakeup_sound = self._wakeup_ack_sound(detection)
         if self.state.listen_during_wake_sound:
             _LOGGER.debug("Starting audio streaming immediately (listen_during_wake_sound enabled)")
-            self.state.tts_player.play(self.state.wakeup_sound)
+            self.state.tts_player.play(wakeup_sound)
             self._start_audio_streaming(wake_word_phrase)
         else:
             self.state.tts_player.play(
-                self.state.wakeup_sound,
+                wakeup_sound,
                 done_callback=lambda: self._on_wakeup_sound_finished(wake_word_phrase),
             )
 
@@ -893,6 +895,23 @@ class VoiceSatelliteProtocol(APIServer):
         if detection is None:
             return None
         return {"wake_word_id": detection.wake_word_id, "slot": detection.slot, "score": detection.score}
+
+    def _wakeup_ack_sound(self, detection: Optional[DetectionResult]) -> str:
+        """
+        Spoken acknowledgement for a wake word detection, or the wakeup chime.
+        :param detection: Detection result, giving the trained languages of the wake word.
+        """
+        ack = self.state.wakeup_ack
+        if ack is not None:
+            detected_languages: List[str] = []
+            if detection is not None:
+                wake_word = self.state.available_wake_words.get(detection.wake_word_id)
+                if wake_word is not None:
+                    detected_languages = wake_word.trained_languages
+            sound = ack.sound_for(MOMENT_WAKEUP, detected_languages)
+            if sound is not None:
+                return sound
+        return self.state.wakeup_sound
 
     def _start_audio_streaming(self, wake_word_phrase: str) -> None:
         """Start streaming audio during wake sound detection."""

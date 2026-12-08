@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from .mpv_player import MpvMediaPlayer
     from .satellite import VoiceSatelliteProtocol
     from .sendspin.player import SendspinPlayer
+    from .wakeup_ack import WakeupAck
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -279,6 +280,8 @@ class ServerState:
     home_assistant_time_offset: float = 0.0
     # Requests for the timer list of Home Assistant, see TimerSync in timers.py.
     timer_sync: TimerSync = field(default_factory=TimerSync)
+    # Spoken wake-word acknowledgements instead of the chime, see wakeup_ack.py. None keeps the chime.
+    wakeup_ack: "Optional[WakeupAck]" = None
     listen_during_wake_sound: bool = False
     # Download of wake words chosen in Home Assistant, see wake_word/wake_word_download.py. A newer selection cancels it, also from a new connection.
     wake_word_download: "Optional[asyncio.Task]" = None

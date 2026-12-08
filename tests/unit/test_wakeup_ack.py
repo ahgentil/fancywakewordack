@@ -1,0 +1,254 @@
+"""Unit tests for spoken wake-word acknowledgements."""
+
+import json
+import random
+
+from linux_voice_assistant.models import DetectionResult
+from linux_voice_assistant.wakeup_ack import (
+    LIST_KIND_PROCESSING,
+    LIST_KIND_WAKEUP,
+    MOMENT_CONTINUED_CONVERSATION,
+    MOMENT_PROCESSING,
+    MOMENT_WAKEUP,
+    AckConfig,
+    PhraseSelector,
+    WakeupAck,
+    cache_key,
+    find_cached_audio,
+    normalize_language,
+)
+from tests.unit.conftest import make_satellite
+
+CONFIG = {
+    "language": "auto",
+    "fallback_language": "en",
+    "lists": {
+        "wakeup": {"pt": ["Estou aqui", "Estou a ouvir"], "en": ["Yes?", "I'm listening"]},
+        "processing": {"pt": ["Um segundo"], "en": ["One second"]},
+    },
+}
+
+
+def make_ack(tmp_path, config=None, plant=None):
+    """Load a WakeupAck from a config file, optionally with generated audio already in the cache."""
+    config_path = tmp_path / "wakeup_ack.json"
+    config_path.write_text(json.dumps(config if config is not None else CONFIG), encoding="utf-8")
+    ack = WakeupAck.load(config_path)
+    assert ack is not None
+    for kind, language, phrase in plant or []:
+        audio = ack.cache_dir / f"{cache_key(kind, language, phrase)}.mp3"
+        audio.parent.mkdir(parents=True, exist_ok=True)
+        audio.write_bytes(b"audio")
+    return ack
+
+
+class TestNormalizeLanguage:
+    def test_region_is_dropped(self):
+        assert normalize_language("pt-BR") == "pt"
+
+    def test_underscore_and_case(self):
+        assert normalize_language("en_US") == "en"
+
+
+class TestConfigLoad:
+    def test_missing_file_keeps_the_chime(self, tmp_path):
+        assert WakeupAck.load(tmp_path / "absent.json") is None
+
+    def test_broken_json_keeps_the_chime(self, tmp_path):
+        config_path = tmp_path / "wakeup_ack.json"
+        config_path.write_text("{not json", encoding="utf-8")
+        assert WakeupAck.load(config_path) is None
+
+    def test_disabled_keeps_the_chime(self, tmp_path):
+        config_path = tmp_path / "wakeup_ack.json"
+        config_path.write_text(json.dumps({"enabled": False}), encoding="utf-8")
+        assert WakeupAck.load(config_path) is None
+
+    def test_cache_dir_defaults_next_to_the_config(self, tmp_path):
+        config_path = tmp_path / "wakeup_ack.json"
+        config_path.write_text(json.dumps(CONFIG), encoding="utf-8")
+        ack = WakeupAck.load(config_path)
+        assert ack is not None
+        assert ack.cache_dir == tmp_path / "wakeup_ack_cache"
+
+    def test_explicit_cache_dir_wins(self, tmp_path):
+        config_path = tmp_path / "wakeup_ack.json"
+        config_path.write_text(json.dumps(CONFIG), encoding="utf-8")
+        ack = WakeupAck.load(config_path, cache_dir=tmp_path / "elsewhere")
+        assert ack is not None
+        assert ack.cache_dir == tmp_path / "elsewhere"
+
+    def test_defaults_and_unknown_keys(self):
+        config = AckConfig.from_dict({"language": "pt", "bogus": 1, "mode": {"wakeup": False, "bogus": True}})
+        assert config.language == "pt"
+        assert config.fallback_language == "en"
+        assert config.mode["wakeup"] is False
+        assert config.mode["continued_conversation"] is True
+
+    def test_broken_values_fall_back_to_defaults(self):
+        config = AckConfig.from_dict({"language": 5, "lists": {"wakeup": {"pt": "nope", "en": ["ok"]}, "bogus": {}}})
+        assert config.language == "auto"
+        assert config.lists == {"wakeup": {"en": ["ok"]}}
+
+
+class TestPhraseLanguage:
+    def pick(self, config, **kwargs):
+        return PhraseSelector(config, rng=random.Random(1)).pick(LIST_KIND_WAKEUP, **kwargs)
+
+    def test_entity_language_wins(self):
+        config = AckConfig.from_dict({**CONFIG, "language": "pt"})
+        picked = self.pick(config, detected_languages=["en"], entity_language="pt")
+        assert picked[0] == "pt"
+        assert picked[1] in ("Estou aqui", "Estou a ouvir")
+
+    def test_pinned_language_without_entity(self):
+        config = AckConfig.from_dict({**CONFIG, "language": "pt"})
+        assert self.pick(config, detected_languages=["en"])[0] == "pt"
+
+    def test_wake_word_languages_when_auto(self):
+        config = AckConfig.from_dict(CONFIG)
+        assert self.pick(config, detected_languages=["pt", "en"])[0] == "pt"
+
+    def test_other_language_falls_back_to_english(self):
+        config = AckConfig.from_dict(CONFIG)
+        assert self.pick(config, entity_language="de")[0] == "en"
+
+    def test_fallback_language_without_anything(self):
+        config = AckConfig.from_dict(CONFIG)
+        assert self.pick(config)[0] == "en"
+
+    def test_language_codes_match_across_regions(self):
+        config = AckConfig.from_dict(CONFIG)
+        assert self.pick(config, entity_language="pt-BR")[0] == "pt"
+
+    def test_configured_region_matches_plain_code(self):
+        config = AckConfig.from_dict({"lists": {"wakeup": {"pt-BR": ["Olá"]}}})
+        picked = self.pick(config, entity_language="pt")
+        assert picked == ("pt-BR", "Olá")
+
+
+class TestPhraseSelection:
+    def test_never_the_same_phrase_twice_in_a_row(self):
+        selector = PhraseSelector(AckConfig.from_dict(CONFIG), rng=random.Random(1))
+        first = selector.pick(LIST_KIND_WAKEUP, entity_language="pt")[1]
+        second = selector.pick(LIST_KIND_WAKEUP, entity_language="pt")[1]
+        assert first != second
+
+    def test_single_phrase_is_repeated(self):
+        config = AckConfig.from_dict({"lists": {"wakeup": {"pt": ["Só uma"]}}})
+        selector = PhraseSelector(config, rng=random.Random(1))
+        assert selector.pick(LIST_KIND_WAKEUP, entity_language="pt") == ("pt", "Só uma")
+        assert selector.pick(LIST_KIND_WAKEUP, entity_language="pt") == ("pt", "Só uma")
+
+    def test_empty_list_has_no_phrase(self):
+        config = AckConfig.from_dict({"lists": {"wakeup": {"pt": []}}})
+        assert PhraseSelector(config).pick(LIST_KIND_WAKEUP, entity_language="pt") is None
+
+
+class TestCachedAudio:
+    def test_finds_generated_audio(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "pt", "Estou aqui")])
+        assert find_cached_audio(ack.cache_dir, LIST_KIND_WAKEUP, "pt", "Estou aqui") is not None
+
+    def test_missing_audio(self, tmp_path):
+        ack = make_ack(tmp_path)
+        assert find_cached_audio(ack.cache_dir, LIST_KIND_WAKEUP, "pt", "Estou aqui") is None
+
+    def test_language_of_the_list_is_used_for_the_cache_key(self, tmp_path):
+        config = {"lists": {"wakeup": {"pt-BR": ["Olá"]}}}
+        ack = make_ack(tmp_path, config=config, plant=[(LIST_KIND_WAKEUP, "pt-BR", "Olá")])
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None  # "auto" resolves to en, which has no list
+        ack.entity_language = "pt"
+        assert ack.sound_for(MOMENT_WAKEUP, []) is not None
+
+
+class TestSoundFor:
+    def test_returns_the_generated_audio(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "pt", "Estou aqui"), (LIST_KIND_WAKEUP, "pt", "Estou a ouvir")])
+        ack.entity_language = "pt"
+        sound = ack.sound_for(MOMENT_WAKEUP, [])
+        assert sound is not None and sound.endswith(".mp3")
+
+    def test_without_generated_audio_the_caller_keeps_its_sound(self, tmp_path):
+        ack = make_ack(tmp_path)
+        ack.entity_language = "pt"
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None
+
+    def test_disabled_moment(self, tmp_path):
+        ack = make_ack(tmp_path, config={**CONFIG, "mode": {"wakeup": False}}, plant=[(LIST_KIND_WAKEUP, "en", "Yes?")])
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None
+
+    def test_unknown_moment(self, tmp_path):
+        ack = make_ack(tmp_path)
+        assert ack.sound_for("bogus", []) is None
+
+    def test_continued_conversation_reuses_the_wakeup_phrases(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "en", "Yes?"), (LIST_KIND_WAKEUP, "en", "I'm listening")])
+        assert ack.sound_for(MOMENT_CONTINUED_CONVERSATION, []) is not None
+
+    def test_processing_uses_its_own_list(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_PROCESSING, "en", "One second")])
+        assert ack.sound_for(MOMENT_PROCESSING, []) is not None
+        assert ack.sound_for(MOMENT_WAKEUP, []) is None
+
+
+class TestSatelliteIntegration:
+    def test_wakeup_plays_the_spoken_ack(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "en", "Yes?"), (LIST_KIND_WAKEUP, "en", "I'm listening")])
+        sat = make_satellite(
+            tmp_path,
+            {
+                "wakeup_ack": ack,
+                "available_wake_words": {"hey_jarvis": MagicMock(trained_languages=["en"], wake_word="Hey Jarvis")},
+            },
+        )
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 0, 0.9))
+
+        played = sat.state.tts_player.play.call_args.args[0]
+        assert played.startswith(str(ack.cache_dir))
+
+    def test_wakeup_falls_back_to_the_chime_without_generated_audio(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        ack = make_ack(tmp_path)
+        sat = make_satellite(
+            tmp_path,
+            {
+                "wakeup_ack": ack,
+                "available_wake_words": {"hey_jarvis": MagicMock(trained_languages=["en"], wake_word="Hey Jarvis")},
+            },
+        )
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 0, 0.9))
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
+
+    def test_wakeup_keeps_the_chime_without_configuration(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        sat = make_satellite(tmp_path)
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
+
+    def test_wakeup_still_streams_after_the_sound(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "en", "Yes?"), (LIST_KIND_WAKEUP, "en", "I'm listening")])
+        sat = make_satellite(
+            tmp_path,
+            {
+                "wakeup_ack": ack,
+                "available_wake_words": {"hey_jarvis": MagicMock(trained_languages=["en"], wake_word="Hey Jarvis")},
+            },
+        )
+        sat.send_messages = MagicMock()
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 0, 0.9))
+        sat.state.tts_player.play.call_args.kwargs["done_callback"]()
+
+        request = sat.send_messages.call_args.args[0][0]
+        assert request.start
+        assert request.wake_word_phrase == "Hey Jarvis"
