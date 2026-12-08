@@ -1,0 +1,173 @@
+---
+configuration:
+  name:
+    name: Name
+    description: >-
+      Friendly name for this satellite shown in Home Assistant. Leave empty to
+      auto-generate a name based on the device MAC address.
+  port:
+    name: Port
+    description: >-
+      TCP port the ESPHome satellite server listens on (default: 6053).
+  audio_input_device:
+    name: Audio input device
+    description: >-
+      Soundcard name or index for the microphone input. Leave empty to use the
+      system default microphone. Run with debug logging to list available
+      devices.
+  audio_input_block_size:
+    name: Audio input block size
+    description: >-
+      Audio input block size in samples (default: `1024`).
+  audio_output_device:
+    name: Audio output device
+    description: >-
+      mpv audio device name for sound output. Leave empty to use the system
+      default output. Run with debug logging to list available devices.
+  wake_word:
+    name: Wake word
+    description: >-
+      ID of the wake word model to activate the assistant (default:
+      okay_nabu). The available wake words are determined by the models
+      bundled with the image or downloaded from Home Assistant.
+  refractory_seconds:
+    name: Refractory period
+    description: >-
+      Minimum seconds between wake word activations to prevent accidental
+      double-triggers (default: 2.0).
+  continue_conversation_delay:
+    name: Continue conversation delay
+    description: >-
+      Delay seconds before mic opens for continued conversation (default: 0.5).
+  enable_thinking_sound:
+    name: Thinking sound
+    description: >-
+      Play a short processing sound while the assistant is thinking. Can also
+      be toggled at runtime from the Home Assistant device page.
+  debug_logging:
+    name: Debug logging
+    description: >-
+      Enable verbose debug logging.
+  processing_sound:
+    name: Processing sound
+    description: >-
+      Path to a custom sound file to play while the assistant is processing a
+      command. The default sound is a short chime included with linux voice assistant.
+  stop_word:
+    name: Stop word
+    description: >-
+      Wake word to stop the assistant from listening or speaking (default: stop).
+  timer_sound:
+    name: Timer sound
+    description: >-
+      Path to a custom sound file to play when a timer finishes. The default is included with linux voice assistant.
+  timer_max_ring_seconds:
+    name: Timer max ring seconds
+    description: >-
+      Maximum seconds to ring the timer sound when a timer finishes.
+  mic_volume:
+    name: Microphone volume
+    description: >-
+      Microphone input volume.
+  mic_noise_suppression:
+    name: Microphone noise suppression
+    description: >-
+      Level of noise suppression to apply to the microphone input (0-4, default: 0).
+  mic_auto_gain:
+    name: Microphone auto gain
+    description: >-
+      Level of automatic gain control to apply to the microphone input (0-31, default: 0).
+  wakeup_sound:
+    name: Wake sound
+    description: >-
+      Path to a custom sound file to play when the wake word is detected. The
+      default is included with linux voice assistant.
+  processing_sound:
+    name: Processing sound
+    description: >-
+      Sound played while assistant is processing (default: `sounds/processing.wav`).
+  timer_sound:
+    name: Timer sound
+    description: >-
+      Sound file played when timer finishes (default: `sounds/timer_finished.flac`).
+  button_double_press_sound:
+    name: Button double press sound
+    description: >-
+      Sound played on button double press (default: `sounds/button_double_press.flac`).
+  button_triple_press_sound:
+    name: Button triple press sound
+    description: >-
+      Sound played on button triple press (default: `sounds/button_triple_press.flac`).
+  button_long_press_sound:
+    name: Button long press sound
+    description: >-
+      Sound played on button long press (default: `sounds/button_long_press.flac`).
+  mute_sound:
+    name: Mute sound
+    description: >-
+      Path to a custom sound file to play when the microphone is muted. The
+      default is included with linux voice assistant.
+  unmute_sound:
+    name: Unmute sound
+    description: >-
+      Path to a custom sound file to play when the microphone is unmuted. The
+      default is included with linux voice assistant.
+  pipeline_ended_sound:
+    name: Pipeline ended sound
+    description: >
+      Sound played when the voice pipeline ends without a response (e.g. no speech detected).
+  preferences_file:
+    name: Preferences file
+    description: >-
+      Path to the JSON file used to persist runtime preferences, such as
+      volume, across restarts.
+  download_dir:
+    name: Download directory
+    description: >-
+      Directory to store custom wake word models downloaded from Home
+      Assistant.
+  peripheral_host:
+    name: Peripheral API host
+    description: >-
+      Bind address for the peripheral WebSocket API, used to control external
+      LED and button hardware (default: 0.0.0.0).
+  peripheral_port:
+    name: Peripheral API port
+    description: >-
+      TCP port the peripheral WebSocket API listens on (default: 6055).
+  peripheral_volume_step:
+    name: Peripheral volume step
+    description: >-
+      Volume change applied per peripheral button press, between 0.0 and 1.0
+      (default: 0.05).
+  peripheral_startup_wait:
+    name: Peripheral startup wait
+    description: >-
+      Seconds to wait for peripherals to register entities (default: `2.0`)
+  listen_during_wake_sound:
+    name: Listen during wake sound
+    description: >-
+      Start listening while the wake sound is still playing. Disabled by
+      default.
+  disable_peripheral_api:
+    name: Disable peripheral API
+    description: >-
+      Turn off the peripheral WebSocket API entirely. Enable this if you do not
+      use external LED or button hardware.
+  enable_colored_debug:
+    name: Colored debug logging
+    description: >-
+      Colorize debug log output by severity. Enabling this also turns on debug
+      logging.
+  wakeup_ack_config:
+    name: Wake word acknowledgement configuration
+    description: >-
+      JSON file with the spoken wake word acknowledgements (phrase lists per
+      language and moment). Seeded with example phrase lists on first start.
+      Leave the file away to keep the wake word chime.
+  wakeup_ack_cache_dir:
+    name: Wake word acknowledgement audio
+    description: >-
+      Directory with the audio Home Assistant generates for the acknowledgement
+      phrases. Filled in the background; the chime is played until a phrase has
+      its audio.

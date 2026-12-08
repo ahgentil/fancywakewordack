@@ -1,0 +1,135 @@
+#!/command/with-contenv bashio
+# vim: ft=bash
+# shellcheck shell=bash
+# ==============================================================================
+# Start the Assist Satellite service (linux-voice-assistant)
+# ==============================================================================
+declare -a extra_args=()
+
+# Debug logging
+if bashio::config.true 'debug_logging'; then
+    extra_args+=('--debug')
+fi
+
+# Colored Debug
+if bashio::config.true 'enable_colored_debug'; then
+    extra_args+=('--colored-debug')
+fi
+
+# Thinking sound (processing sound played while assistant thinks)
+if bashio::config.true 'enable_thinking_sound'; then
+    extra_args+=('--enable-thinking-sound')
+fi
+
+# Listen during wake sound (Start listening while the wake sound is still playing)
+if bashio::config.true 'listen_during_wake_sound'; then
+    extra_args+=('--listen-during-wake-sound')
+fi
+
+# Optional friendly name (auto-generated from MAC if empty)
+declare name
+name="$(bashio::config 'name')"
+if [[ -n "${name}" ]]; then
+    extra_args+=('--name' "${name}")
+fi
+
+# Audio configuration
+declare audio_input_device
+audio_input_device="$(bashio::config 'audio_input_device')"
+if [[ -n "${audio_input_device}" ]]; then
+    extra_args+=('--audio-input-device' "${audio_input_device}")
+fi
+
+declare audio_input_block_size
+audio_input_block_size="$(bashio::config 'audio_input_block_size')"
+if [[ -n "${audio_input_block_size}" ]]; then
+    extra_args+=('--audio-input-block-size' "${audio_input_block_size}")
+fi
+
+declare audio_output_device
+audio_output_device="$(bashio::config 'audio_output_device')"
+if [[ -n "${audio_output_device}" ]]; then
+    extra_args+=('--audio-output-device' "${audio_output_device}")
+fi
+
+declare auto_gain_control
+auto_gain_control="$(bashio::config 'mic_auto_gain')"
+if [[ -n "${auto_gain_control}" ]]; then
+    extra_args+=('--mic-auto-gain' "${auto_gain_control}")
+fi
+declare noise_suppression
+noise_suppression="$(bashio::config 'mic_noise_suppression')"
+if [[ -n "${noise_suppression}" ]]; then
+    extra_args+=('--mic-noise-suppression' "${noise_suppression}")
+fi
+
+# Peripheral api configuration
+declare peripheral_host
+peripheral_host="$(bashio::config 'peripheral_host')"
+if [[ -n "${peripheral_host}" ]]; then
+    extra_args+=('--peripheral-host' "${peripheral_host}")
+fi
+
+declare peripheral_port
+peripheral_port="$(bashio::config 'peripheral_port')"
+if [[ -n "${peripheral_port}" ]]; then
+    extra_args+=('--peripheral-port' "${peripheral_port}")
+fi
+
+declare peripheral_volume_step
+peripheral_volume_step="$(bashio::config 'peripheral_volume_step')"
+if [[ -n "${peripheral_volume_step}" ]]; then
+    extra_args+=('--peripheral-volume-step' "${peripheral_volume_step}")
+fi
+
+## Disable peripheral api
+if bashio::config.true 'disable_peripheral_api'; then
+    extra_args+=('--disable-peripheral-api')
+fi
+
+# Wake words: the models of the image are read-only under /usr/src, downloads and
+# custom models live under /share so they survive an add-on update.
+declare wake_word_root
+wake_word_root="/share/assist_satellite/wakewords"
+mkdir -p \
+    "${wake_word_root}/downloaded/microwakeword" "${wake_word_root}/downloaded/openwakeword" \
+    "${wake_word_root}/custom/microwakeword" "${wake_word_root}/custom/openwakeword"
+ln -sfn /usr/src/wakewords/internal "${wake_word_root}/internal"
+extra_args+=('--wake-word-root-dir' "${wake_word_root}")
+
+# Spoken wake word acknowledgements: seed the configuration with the example on first start
+declare wakeup_ack_config
+wakeup_ack_config="$(bashio::config 'wakeup_ack_config')"
+if [[ -n "${wakeup_ack_config}" ]]; then
+    if [[ ! -f "${wakeup_ack_config}" ]]; then
+        bashio::log.info "Seeding ${wakeup_ack_config} with the example phrase lists"
+        cp /usr/src/wakeup_ack.example.json "${wakeup_ack_config}"
+    fi
+    extra_args+=('--wakeup-ack-config' "${wakeup_ack_config}")
+fi
+
+declare wakeup_ack_cache_dir
+wakeup_ack_cache_dir="$(bashio::config 'wakeup_ack_cache_dir')"
+if [[ -n "${wakeup_ack_cache_dir}" ]]; then
+    extra_args+=('--wakeup-ack-cache-dir' "${wakeup_ack_cache_dir}")
+fi
+
+exec python3 -m linux_voice_assistant \
+    --port "$(bashio::config 'port')" \
+    --wake-model "$(bashio::config 'wake_word')" \
+    --stop-model "$(bashio::config 'stop_word')" \
+    --refractory-seconds "$(bashio::config 'refractory_seconds')" \
+    --continue-conversation-delay "$(bashio::config 'continue_conversation_delay')" \
+    --mic-volume "$(bashio::config 'mic_volume')" \
+    --wakeup-sound "$(bashio::config 'wakeup_sound')" \
+    --timer-finished-sound "$(bashio::config 'timer_sound')" \
+    --processing-sound "$(bashio::config 'processing_sound')" \
+    --mute-sound "$(bashio::config 'mute_sound')" \
+    --unmute-sound "$(bashio::config 'unmute_sound')" \
+    --button-double-press-sound "$(bashio::config 'button_double_press_sound')" \
+    --button-triple-press-sound "$(bashio::config 'button_triple_press_sound')" \
+    --button-long-press-sound "$(bashio::config 'button_long_press_sound')" \
+    --pipeline-ended-sound "$(bashio::config 'pipeline_ended_sound')" \
+    --preferences-file "$(bashio::config 'preferences_file')" \
+    --timer-max-ring-seconds "$(bashio::config 'timer_max_ring_seconds')" \
+    "${extra_args[@]}"

@@ -1,0 +1,88 @@
+---
+version: 0.6.0
+slug: assist_satellite_ack
+name: Assist Satellite (spoken ack)
+description: Turn the HA host into a voice assistant that acknowledges the wake word in a spoken phrase
+url: https://github.com/OHF-Voice/linux-voice-assistant
+hassio_api: false
+arch:
+  - amd64
+  - aarch64
+init: false
+discovery:
+  - esphome
+map:
+  - share:rw
+options:
+  name: ""
+  port: 6053
+  audio_input_device: ""
+  audio_input_block_size: 1024
+  audio_output_device: ""
+  wake_word: "okay_nabu"
+  stop_word: "stop"
+  refractory_seconds: 2.0
+  continue_conversation_delay: 0.5
+  enable_thinking_sound: false
+  listen_during_wake_sound: false
+  wakeup_sound: "/usr/src/sounds/wake_word_triggered.flac"
+  processing_sound: "/usr/src/sounds/processing.wav"
+  timer_sound: "/usr/src/sounds/timer_finished.flac"
+  timer_max_ring_seconds: 900.0
+  mic_volume: 1.0
+  mic_noise_suppression: 0
+  mic_auto_gain: 0
+  peripheral_host: "0.0.0.0"
+  peripheral_port: 6055
+  peripheral_startup_wait: 2.0
+  peripheral_volume_step: 0.05
+  disable_peripheral_api: false
+  debug_logging: false
+  enable_colored_debug: false
+  mute_sound: "/usr/src/sounds/mute_switch_on.flac"
+  unmute_sound: "/usr/src/sounds/mute_switch_off.flac"
+  button_double_press_sound: "sounds/button_double_press.flac"
+  button_triple_press_sound: "sounds/button_triple_press.flac"
+  button_long_press_sound: "sounds/button_long_press.flac"
+  pipeline_ended_sound: "sounds/pipeline_ended_low.flac"
+  preferences_file: "/share/assist_satellite/preferences.json"
+  wakeup_ack_config: "/share/assist_satellite/wakeup_ack.json"
+  wakeup_ack_cache_dir: "/share/assist_satellite/wakeup_ack_cache"
+schema:
+  name: str?
+  port: int
+  audio_input_device: str?
+  audio_input_block_size: int
+  audio_output_device: str?
+  wake_word: str
+  stop_word: str
+  refractory_seconds: float
+  continue_conversation_delay: float
+  enable_thinking_sound: bool
+  wakeup_sound: str
+  processing_sound: str
+  timer_sound: str
+  timer_max_ring_seconds: float
+  mic_volume: float
+  mic_noise_suppression: "int(0,4)"
+  mic_auto_gain: "int(0,31)"
+  peripheral_host: str
+  peripheral_port: int
+  peripheral_volume_step: "float(0,1)"
+  peripheral_startup_wait: float
+  disable_peripheral_api: bool
+  debug_logging: bool
+  enable_colored_debug: bool
+  listen_during_wake_sound: bool
+  mute_sound: str
+  unmute_sound: str
+  button_double_press_sound: str
+  button_triple_press_sound: str
+  button_long_press_sound: str
+  pipeline_ended_sound: str
+  preferences_file: str
+  wakeup_ack_config: str
+  wakeup_ack_cache_dir: str
+audio: true
+host_network: true
+homeassistant: 2026.3.0
