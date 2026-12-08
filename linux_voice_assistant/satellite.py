@@ -75,6 +75,7 @@ from .wake_word.wake_word_download import describe_external_wake_word, download_
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
 from .wakeup_ack import MOMENT_WAKEUP
+from .wakeup_ack_tts import AckTtsGenerator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -378,6 +379,8 @@ class VoiceSatelliteProtocol(APIServer):
         self._external_wake_words: Dict[str, VoiceAssistantExternalWakeWord] = {}
         # Set when LVA closes the connection itself to make Home Assistant read the wake word list again; music keeps playing then.
         self._keep_music_on_disconnect = False
+        # Generation of the spoken wake word acknowledgement audio, see wakeup_ack_tts.py. None until actions are accepted.
+        self._ack_tts: Optional[AckTtsGenerator] = None
         self._disconnect_event = asyncio.Event()
         self._time_requests: Optional[asyncio.Task] = None
 
@@ -717,23 +720,27 @@ class VoiceSatelliteProtocol(APIServer):
             self.handle_voice_event(VoiceAssistantEventType(msg.event_type), data)
 
         elif isinstance(msg, VoiceAssistantAnnounceRequest):
-            _LOGGER.debug("Announcing: %s", msg.text)
+            if self._ack_tts is not None and self._ack_tts.handle_announce_request(msg):
+                # One of the wake word acknowledgement phrases is being generated, see wakeup_ack_tts.py
+                yield VoiceAssistantAnnounceFinished()
+            else:
+                _LOGGER.debug("Announcing: %s", msg.text)
 
-            assert self.state.media_player_entity is not None
+                assert self.state.media_player_entity is not None
 
-            urls = []
-            if msg.preannounce_media_id:
-                urls.append(msg.preannounce_media_id)
-            urls.append(msg.media_id)
+                urls = []
+                if msg.preannounce_media_id:
+                    urls.append(msg.preannounce_media_id)
+                urls.append(msg.media_id)
 
-            self.state.stop_word_requests.request(_STOP_WORD_OWNER, self.stop_listening)
-            self._continue_conversation = msg.start_conversation
-            self._wake_word_phrase = ""
+                self.state.stop_word_requests.request(_STOP_WORD_OWNER, self.stop_listening)
+                self._continue_conversation = msg.start_conversation
+                self._wake_word_phrase = ""
 
-            self._announce_ducking = True
-            self.duck(owner="announce")
-            self._emit(LVAEvent.TTS_SPEAKING)
-            self.state.tts_player.play(urls, done_callback=self._tts_finished)
+                self._announce_ducking = True
+                self.duck(owner="announce")
+                self._emit(LVAEvent.TTS_SPEAKING)
+                self.state.tts_player.play(urls, done_callback=self._tts_finished)
 
         elif isinstance(msg, VoiceAssistantTimerEventResponse):
             self.handle_timer_event(VoiceAssistantTimerEventType(msg.event_type), msg)
@@ -741,11 +748,14 @@ class VoiceSatelliteProtocol(APIServer):
         elif isinstance(msg, SubscribeHomeassistantServicesRequest):
             # Home Assistant accepts actions from now on, so the timer list it kept while LVA was away can be read
             self._request_timer_list()
+            self._start_ack_tts_generation()
 
         elif isinstance(msg, HomeassistantActionResponse):
             timers = self.state.timer_sync.handle_response(msg.call_id, msg.success, msg.error_message, msg.response_data, self.state.timer_alarm.now())
             if timers is not None:
                 self.state.timer_alarm.merge(timers)
+            if self._ack_tts is not None:
+                self._ack_tts.handle_action_response(msg)
 
         elif isinstance(msg, GetTimeResponse):
             self.state.home_assistant_time_offset = clock_offset(msg.epoch_seconds, time.time())
@@ -1148,6 +1158,7 @@ class VoiceSatelliteProtocol(APIServer):
             self.state.connections.remove(self)
         self.state.client_disconnected.set()
         _LOGGER.debug("Client %s disconnected (%s), %d connection(s) left", self._peer, exc if exc is not None else "closed", len(self.state.connections))
+        self._stop_ack_tts_generation()
 
         # Only tear down shared playback/state when the LAST client disconnects.
         # Otherwise a secondary client (a diagnostic tool, a second dashboard, or
@@ -1242,6 +1253,25 @@ class VoiceSatelliteProtocol(APIServer):
         self.send_messages([TimerSync.get_timers_request(call_id)])
         if self._loop is not None:
             self._loop.call_later(GET_TIMERS_TIMEOUT_SECONDS, self.state.timer_sync.give_up, call_id)
+
+    def _start_ack_tts_generation(self) -> None:
+        """Generate the audio of the wake word acknowledgement phrases, see wakeup_ack_tts.py."""
+        ack = self.state.wakeup_ack
+        if ack is None or self._ack_tts is not None:
+            return
+
+        if not ack.config.entity_id:
+            _LOGGER.info("Spoken wake word acknowledgements stay silent until entity_id is set in their configuration")
+            return
+
+        self._ack_tts = AckTtsGenerator(ack, self.send_messages)
+        self._ack_tts.start()
+
+    def _stop_ack_tts_generation(self) -> None:
+        """Abandon the generation of the acknowledgement audio, if any; this connection is gone."""
+        if self._ack_tts is not None:
+            self._ack_tts.stop()
+            self._ack_tts = None
 
     # ------------------------------------------------------------------
     # Active wake words

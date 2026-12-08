@@ -117,6 +117,15 @@ class AckConfig:
         return None
 
 
+def phrase_items(config: AckConfig) -> List[Tuple[str, str, str]]:
+    """
+    Every phrase of the configuration, for generating its TTS audio.
+    :param config: The acknowledgement configuration.
+    :return: The phrase list kind, the configured language key and the phrase, in a stable order.
+    """
+    return [(kind, language, phrase) for kind, languages in config.lists.items() for language, phrases in languages.items() for phrase in phrases]
+
+
 class PhraseSelector:
     """Picks a random phrase for a moment, without repeating the previous one."""
 
@@ -188,6 +197,8 @@ class WakeupAck:
         self.cache_dir = cache_dir
         self.entity_language = entity_language
         self.selector = PhraseSelector(config)
+        # The phrases were regenerated with the current TTS voices once in this process, see wakeup_ack_tts.py
+        self.tts_bootstrap_done = False
 
     @classmethod
     def load(cls, config_path: Path, cache_dir: Optional[Path] = None) -> Optional["WakeupAck"]:
