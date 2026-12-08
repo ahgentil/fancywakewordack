@@ -142,7 +142,7 @@ cached file → regenerate in background → chime. Listening always starts on t
 | v0.1.0 | Fork setup + this plan (this commit) |
 | v0.2.0 | Core: `AckConfig`, `PhraseSelector`, `wakeup()` integration, chime fallback, unit tests |
 | v0.2.1 | A language without a phrase list plays the chime; no fallback to an English (or other) list |
-| v0.3.0 | Language entity subscription (ESPHome state subscription) + full language resolution chain, unit tests |
+| v0.3.0 | Language entity subscription (ESPHome state subscription), so the phrase language follows the assistant live |
 | v0.4.0 | `AckTtsCache` + `AckTtsGenerator` (announce capture over the action channel), startup pre-generation, unit tests |
 | v0.5.0 | Processing + continued-conversation acks, config reload, Docker/env wiring, `docs/behavior.md` + `docs/configuration.md` |
 | v0.6.0 | Add-on overlay (Dockerfile building this fork, `config.yaml` + run script) and Pi 5 / Jabra install guide |

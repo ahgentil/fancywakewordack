@@ -15,6 +15,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     DeviceInfoResponse,
     GetTimeResponse,
     HomeassistantActionResponse,
+    HomeAssistantStateResponse,
     LightCommandRequest,
     ListEntitiesDoneResponse,
     ListEntitiesRequest,
@@ -22,6 +23,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     NumberCommandRequest,
     SelectCommandRequest,
     SubscribeHomeassistantServicesRequest,
+    SubscribeHomeAssistantStateResponse,
     SubscribeHomeAssistantStatesRequest,
     SubscribeStatesRequest,
     SwitchCommandRequest,
@@ -749,6 +751,9 @@ class VoiceSatelliteProtocol(APIServer):
             self.state.home_assistant_time_offset = clock_offset(msg.epoch_seconds, time.time())
             check_clock_offset(self.state.home_assistant_time_offset)
 
+        elif isinstance(msg, HomeAssistantStateResponse):
+            self._handle_home_assistant_state(msg)
+
         elif isinstance(msg, DeviceInfoRequest):
             _LOGGER.debug("Device info request")
 
@@ -777,6 +782,11 @@ class VoiceSatelliteProtocol(APIServer):
         ):
             for entity in self.state.entities:
                 yield from entity.handle_message(msg)
+
+            # Follow the language entity of the wake word acknowledgements (wakeup_ack.py).
+            # Home Assistant answers with the current state right away and with every change.
+            if isinstance(msg, SubscribeHomeAssistantStatesRequest) and self.state.wakeup_ack is not None and self.state.wakeup_ack.config.language_entity:
+                yield SubscribeHomeAssistantStateResponse(entity_id=self.state.wakeup_ack.config.language_entity, attribute="", once=False)
 
             # Emit peripheral event when background music starts playing.
             # Announcements (TTS) are explicitly excluded — those are covered
@@ -912,6 +922,21 @@ class VoiceSatelliteProtocol(APIServer):
             if sound is not None:
                 return sound
         return self.state.wakeup_sound
+
+    def _handle_home_assistant_state(self, msg: HomeAssistantStateResponse) -> None:
+        """
+        Follow the language entity of the wake word acknowledgements, see wakeup_ack.py.
+        :param msg: State update Home Assistant pushed for a subscribed entity.
+        """
+        ack = self.state.wakeup_ack
+        if ack is None or msg.entity_id != ack.config.language_entity:
+            return
+
+        # Home Assistant reports "None" when the entity was removed
+        language = None if msg.state in ("", "None", "unknown", "unavailable") else msg.state
+        if language != ack.entity_language:
+            ack.entity_language = language
+            _LOGGER.debug("Wake word acknowledgement language is now %s", language)
 
     def _start_audio_streaming(self, wake_word_phrase: str) -> None:
         """Start streaming audio during wake sound detection."""

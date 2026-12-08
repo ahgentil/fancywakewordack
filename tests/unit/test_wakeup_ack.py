@@ -3,6 +3,12 @@
 import json
 import random
 
+from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
+    HomeAssistantStateResponse,
+    SubscribeHomeAssistantStateResponse,
+    SubscribeHomeAssistantStatesRequest,
+)
+
 from linux_voice_assistant.models import DetectionResult
 from linux_voice_assistant.wakeup_ack import (
     LIST_KIND_PROCESSING,
@@ -262,3 +268,84 @@ class TestSatelliteIntegration:
         request = sat.send_messages.call_args.args[0][0]
         assert request.start
         assert request.wake_word_phrase == "Hey Jarvis"
+
+
+class TestLanguageEntitySubscription:
+    LANGUAGE_ENTITY = "select.assist_language"
+
+    def make_subscribed(self, tmp_path):
+        """A satellite with a wake word acknowledgement configured with a language entity."""
+        from unittest.mock import MagicMock
+
+        ack = make_ack(tmp_path, config={**CONFIG, "language_entity": self.LANGUAGE_ENTITY})
+        sat = make_satellite(
+            tmp_path,
+            {
+                "wakeup_ack": ack,
+                "available_wake_words": {"hey_jarvis": MagicMock(trained_languages=["en"], wake_word="Hey Jarvis")},
+            },
+        )
+        return sat, ack
+
+    def subscriptions(self, sat):
+        return [response for response in sat.handle_message(SubscribeHomeAssistantStatesRequest()) if isinstance(response, SubscribeHomeAssistantStateResponse)]
+
+    def test_subscribes_to_the_language_entity(self, tmp_path):
+        sat, _ = self.make_subscribed(tmp_path)
+
+        subscriptions = self.subscriptions(sat)
+
+        assert len(subscriptions) == 1
+        assert subscriptions[0].entity_id == self.LANGUAGE_ENTITY
+        assert subscriptions[0].once is False
+
+    def test_no_subscription_without_a_language_entity(self, tmp_path):
+        ack = make_ack(tmp_path)
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+
+        assert self.subscriptions(sat) == []
+
+    def test_no_subscription_without_the_feature(self, tmp_path):
+        sat = make_satellite(tmp_path)
+
+        assert self.subscriptions(sat) == []
+
+    def test_state_updates_the_language(self, tmp_path):
+        sat, ack = self.make_subscribed(tmp_path)
+
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.LANGUAGE_ENTITY, state="pt", attribute="")))
+
+        assert ack.entity_language == "pt"
+
+    def test_removed_or_unknown_states_clear_the_language(self, tmp_path):
+        sat, ack = self.make_subscribed(tmp_path)
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.LANGUAGE_ENTITY, state="pt", attribute="")))
+
+        for state in ("None", "unknown", "unavailable"):
+            list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.LANGUAGE_ENTITY, state=state, attribute="")))
+            assert ack.entity_language is None
+
+    def test_states_of_other_entities_are_ignored(self, tmp_path):
+        sat, ack = self.make_subscribed(tmp_path)
+
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id="sensor.other", state="de", attribute="")))
+
+        assert ack.entity_language is None
+
+    def test_the_entity_language_drives_the_phrase_list(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        ack = make_ack(tmp_path, config={**CONFIG, "language_entity": self.LANGUAGE_ENTITY}, plant=[(LIST_KIND_WAKEUP, "pt", "Estou aqui"), (LIST_KIND_WAKEUP, "pt", "Estou a ouvir")])
+        sat = make_satellite(
+            tmp_path,
+            {
+                "wakeup_ack": ack,
+                "available_wake_words": {"hey_jarvis": MagicMock(trained_languages=["en"], wake_word="Hey Jarvis")},
+            },
+        )
+
+        list(sat.handle_message(HomeAssistantStateResponse(entity_id=self.LANGUAGE_ENTITY, state="pt", attribute="")))
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"), DetectionResult("hey_jarvis", 0, 0.9))
+
+        played = sat.state.tts_player.play.call_args.args[0]
+        assert "-pt-" in played
