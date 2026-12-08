@@ -48,6 +48,17 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
    (`OHF-Voice/apps`): `config.yaml` options map to LVA CLI args via the s6 run script,
    and `/share/assist_satellite/` is the persistent store (where `preferences.json`
    already lives).
+9. **The satellite can subscribe to HA entity states.** Verified in the ESPHome API
+   (api.proto): after HA's `SubscribeHomeAssistantStatesRequest` the server (LVA) may
+   answer with `SubscribeHomeAssistantStateResponse` per entity and HA then pushes
+   `HomeAssistantStateResponse` updates. So LVA can watch a language entity live over
+   the connection it already has — no token, no polling.
+10. **The device's assistant choice is exposed as an entity**: `assist_pipeline/device/list`
+    maps each assist device to a **Pipeline select entity** (unique id suffix `-pipeline`,
+    e.g. `select.lva_pipeline`), whose state is the selected assistant's name or
+    "Preferred". The pipeline's *language* itself is not exposed by any entity, service
+    or REST endpoint (WS-only), so a language entity (helper/template sensor) that maps
+    the name or holds the code is the way to expose it.
 
 ## Design
 
@@ -59,7 +70,8 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
   ```json
   {
     "enabled": true,
-    "language": "pt",
+    "language": "auto",
+    "language_entity": "input_select.assist_language",
     "fallback_language": "en",
     "entity_id": "assist_satellite.lva",
     "mode": { "wakeup": true, "continued_conversation": true, "processing": true },
@@ -70,11 +82,28 @@ add-on (HA OS, Raspberry Pi 5, Jabra PHS002H).
   }
   ```
 
-- **`PhraseSelector`** — random pick, never the same phrase twice in a row. Language:
-  `"auto"` uses the detected wake word's `trained_languages` intersected with the
-  configured lists, else `fallback_language`; a pinned code (recommended) always wins.
-  Note: the pipeline's language is not exposed to the satellite (finding 4), so the
-  phrase language is configured here to match the assistant.
+- **`PhraseSelector`** — random pick, never the same phrase twice in a row. Language is
+  resolved per pick, in this order (first hit wins):
+  1. **`language_entity`** (recommended): the state of an HA entity that exposes the
+     current language code — a helper (`input_select.assist_language`) or template
+     sensor the user creates (see below). LVA subscribes to it over the ESPHome
+     connection (protocol support: `SubscribeHomeAssistantStateResponse` /
+     `HomeAssistantStateResponse`, api.proto), so the pick follows the assistant live
+     and needs no token or polling.
+  2. **`language`** in the config when pinned to a code (e.g. `"pt"`).
+  3. **Wake word heuristic**: `trained_languages` of the detected wake word
+     intersected with the configured lists.
+  4. **`fallback_language`** (default `"en"`) — also used when the resolved language
+     has no list ("default to en for any other language").
+
+  Normalisation: `"pt-BR"` → `"pt"` (first subtag), matched against the list keys.
+
+  The entity can also be the device's existing **Pipeline select entity**
+  (`select.<device>_pipeline`, created by the esphome integration; its state is the
+  assistant's name or "Preferred") — but that exposes the assistant's *name*, not its
+  language, so a language entity that maps the name (in HA, where the names live) or
+  simply holds the code is the reliable source. A pinned `language` is the simplest
+  option and always works.
 
 - **`AckTtsCache`** — synthesises every phrase once and keeps the audio on disk
   (`--wakeup-ack-cache-dir`, default beside the config: `wakeup_ack_cache/`). Wake time
@@ -110,29 +139,30 @@ cached file → regenerate in background → chime. Listening always starts on t
 |---|---|
 | v0.1.0 | Fork setup + this plan (this commit) |
 | v0.2.0 | Core: `AckConfig`, `PhraseSelector`, `wakeup()` integration, chime fallback, unit tests |
-| v0.3.0 | `AckTtsCache` + `AckTtsGenerator` (announce capture over the action channel), startup pre-generation, unit tests |
-| v0.4.0 | Processing + continued-conversation acks, language auto rules, config reload, Docker/env wiring, `docs/behavior.md` + `docs/configuration.md` |
-| v0.5.0 | Add-on overlay (Dockerfile building this fork, `config.yaml` + run script) and Pi 5 / Jabra install guide |
+| v0.3.0 | Language entity subscription (ESPHome state subscription) + full language resolution chain, unit tests |
+| v0.4.0 | `AckTtsCache` + `AckTtsGenerator` (announce capture over the action channel), startup pre-generation, unit tests |
+| v0.5.0 | Processing + continued-conversation acks, config reload, Docker/env wiring, `docs/behavior.md` + `docs/configuration.md` |
+| v0.6.0 | Add-on overlay (Dockerfile building this fork, `config.yaml` + run script) and Pi 5 / Jabra install guide |
 
 Each iteration is one commit with a `vX.Y.Z:` subject and an annotated tag `vX.Y.Z`.
 `./script/lint` and `./script/tests` run before every commit (AGENTS.md). Behaviour
 changes are listed per the repository rules and `docs/behavior.md` is updated in v0.4.0.
 
-## Setup the user does once (documented in v0.5.0)
+## Setup the user does once (documented in v0.6.0)
 
 1. ESPHome integration → the LVA device → *Configure* → **Allow the device to perform
    Home Assistant actions** (already required for the timer sync).
-2. `wakeup_ack.json` with `entity_id` set to the satellite's `assist_satellite` entity
-   (shown on the device page in HA), `language` matching the assistant, and the phrase
-   lists.
-3. Restart the add-on; the phrases are generated once and cached under
+2. A language entity in HA (recommended): `input_select.assist_language` (or a template
+   sensor) with the assistant's language code, e.g. `pt` / `en`. An automation can set
+   it from the *Pipeline* select entity when the assistant changes.
+3. `wakeup_ack.json` with `entity_id` set to the satellite's `assist_satellite` entity
+   (shown on the device page in HA), `language_entity` (or a pinned `language`), and the
+   phrase lists.
+4. Restart the add-on; the phrases are generated once and cached under
    `/share/assist_satellite/wakeup_ack_cache/`.
 
 ## Open points (kept small on purpose)
 
-- Phrase language vs. assistant language: pinned in config (`"language": "pt"`). A later
-  enhancement can read the device's *Pipeline* select entity and map the pipeline name,
-  but no channel exposes the pipeline's language itself.
 - Cache invalidation when the assistant's voice changes without a config change:
   regeneration at every LVA start covers it; a manual refresh flag can be added if
   needed.
