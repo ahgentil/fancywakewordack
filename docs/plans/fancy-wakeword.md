@@ -146,6 +146,7 @@ cached file → regenerate in background → chime. Listening always starts on t
 | v0.4.0 | `AckTtsCache` + `AckTtsGenerator` (announce capture over the action channel), startup pre-generation, unit tests |
 | v0.5.0 | Processing + continued-conversation acks, config reload, Docker/env wiring, `docs/behavior.md` + `docs/configuration.md` |
 | v0.6.0 | Add-on overlay (Dockerfile building this fork, `config.yaml` + run script) and Pi 5 / Jabra install guide |
+| v0.7.0 | The repository itself is the add-on repository: pushed to GitHub, Home Assistant builds and installs the add-on from it (no copying onto the host) |
 
 Each iteration is one commit with a `vX.Y.Z:` subject and an annotated tag `vX.Y.Z`.
 `./script/lint` and `./script/tests` run before every commit (AGENTS.md). Behaviour

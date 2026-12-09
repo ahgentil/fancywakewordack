@@ -31,6 +31,3 @@ CLAUDE.local.md
 # Python bytecode
 __pycache__/
 .pytest_cache
-
-# Assembled add-on folder (deploy/build_addon.sh)
-deploy/build/

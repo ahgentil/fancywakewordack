@@ -3,18 +3,25 @@ FROM ghcr.io/home-assistant/base-debian:bookworm
 # Set shell
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# Where the Linux Voice Assistant fork lives on GitHub and which version to build.
+# Point LVA_REPOSITORY at the fork when it sits somewhere else (it must be public,
+# the Home Assistant add-on store clones it without credentials).
+ARG LVA_VERSION=0.7.0
+ARG LVA_REPOSITORY=https://github.com/ahgentil/FancyWakewordLinuxVoiceAssistant
+
 WORKDIR /usr/src
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # Install system dependencies.
 # Mirrors the packages from the upstream linux-voice-assistant Dockerfile:
+# - curl:               To download the source of the fork
 # - avahi-utils:        For zeroconf/mDNS discovery by Home Assistant
 # - pulseaudio-utils:   Required by soundcard library for audio I/O
 # - alsa-utils:         ALSA tools for audio device management
 # - pipewire-*:         Required for PipeWire support (modern Linux audio stack)
 # - build-essential:    Required to compile the C extensions of the wake word engines
 # - libmpv-dev:         Required by python-mpv for audio playback
-# - libasound2-plugins: Required by python-mpv for audio playback
+# - libasound2-plugins: Required for python-mpv for audio playback
 # - ca-certificates:    For encrypted connections to Home Assistant
 # - procps:             For pgrep in healthcheck
 RUN \
@@ -22,6 +29,7 @@ RUN \
         apt-get install --yes --no-install-recommends \
         python3 \
         python3-pip \
+        curl \
         avahi-utils \
         pulseaudio-utils \
         alsa-utils \
@@ -42,14 +50,11 @@ RUN \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Linux Voice Assistant from this repository (see deploy/README.md), not from a release
-COPY pyproject.toml README.md ./
-COPY linux_voice_assistant/ ./linux_voice_assistant/
-RUN pip3 install --no-cache-dir .
-
-# Sounds and wake word models of this repository
-COPY sounds/ ./sounds/
-COPY wakewords/ ./wakewords/
+# Linux Voice Assistant from the fork: source, sounds and wake word models of the tag
+RUN \
+    curl -fsSL "${LVA_REPOSITORY}/archive/refs/tags/v${LVA_VERSION}.tar.gz" \
+        | tar -xz --strip-components=1 -C /usr/src \
+    && pip3 install --no-cache-dir /usr/src
 
 # Example configuration for the spoken wake word acknowledgements, seeded to /share on first start
 COPY wakeup_ack.json ./wakeup_ack.example.json
