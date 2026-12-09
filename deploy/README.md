@@ -22,7 +22,7 @@ The add-on store builds the image from the repository, so the fork has to be rea
 git push -u myorigin main --tags
 ```
 
-The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.7.6` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
+The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.8.0` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
 
 ### 2. Add the repository in Home Assistant
 
@@ -71,7 +71,7 @@ Put `sensor.assist_language` into `language_entity`. Without it the pinned `lang
 ## Updating the fork
 
 ```sh
-git tag v0.7.7 && git push --tags
+git tag v0.8.1 && git push --tags
 ```
 
 Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit, push the branch and *Check for updates* in the add-on store. Settings, phrases, generated audio and downloaded wake words all live in `/share/assist_satellite` and survive.
@@ -86,4 +86,5 @@ Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit
 | Phrases play in the wrong language | `language_entity` and its state (`pt`, `en`, …), or the `language` in the phrase configuration. |
 | Phrases play in the wrong voice | The **two** *Pipeline* selects of the device should both name the assistant whose voice you want — a select on *Preferred* falls back to the preferred assistant when the other wake word slot was the last active one. Also check that assistant's TTS settings (engine, voice, language). Then restart the add-on: the audio is generated at startup. |
 | No audio after changing the voice of the assistant | Restart the add-on: every phrase is regenerated once per start. |
+| Phrases sound late or you want the freshest voice | `\"audio_source\": \"live\"` in the phrase configuration: no cache, Home Assistant speaks the phrase at the moment itself (the wake word waits for the synthesis). |
 | The add-on cannot find the microphone | `audio_input_device` with the Jabra name from the log (enable `debug_logging` once), see step 3. |

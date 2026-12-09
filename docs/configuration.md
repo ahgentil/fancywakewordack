@@ -107,13 +107,14 @@ The file is read at startup and again whenever it changes. It has these keys:
 | `enabled` | `true` (default) or `false` to turn the feature off without deleting the file |
 | `language` | `"auto"` (default) or a language code like `"pt"` to pin the language of the phrases |
 | `language_entity` | Entity id of a Home Assistant entity whose state is the current language code (for example a helper or a template sensor, see [behavior.md](behavior.md#spoken-acknowledgements)); the most reliable language source |
-| `entity_id` | Entity id of the assist satellite entity of this device (for example `assist_satellite.lva`); used to generate the audio |
+| `entity_id` | Entity id of the assist satellite entity of this device (for example `assist_satellite.lva`); used to generate and speak the audio |
+| `audio_source` | `cache` (default): the audio is generated at startup and played instantly. `live`: nothing is generated; Home Assistant speaks the picked phrase at the moment itself (fresh voice, but the wake word waits for the synthesis) |
 | `mode` | Which moments speak instead of their chime: `wakeup`, `continued_conversation` and `processing`, each `true` by default |
 | `lists` | The phrases: kind (`wakeup` or `processing`) → language → list of phrases |
 
 The language of a phrase is taken from the state of `language_entity` when it is set, otherwise from the pinned `language`, otherwise from the languages the detected wake word was trained for.
 
-The audio is generated while LVA is connected and Home Assistant accepts actions from the device (the ESPHome integration setting "Allow the device to perform Home Assistant actions"): every phrase once at the first start of the process, so a new voice of the assistant is picked up at the next restart of LVA, and afterwards only phrases whose audio is missing. A phrase is only picked once its audio is there; when none has it yet, the chime is played. Generating needs `entity_id`.
+The audio is generated while LVA is connected and Home Assistant accepts actions from the device (the ESPHome integration setting "Allow the device to perform Home Assistant actions"): every phrase once at the first start of the process, so a new voice of the assistant is picked up at the next restart of LVA, and afterwards only phrases whose audio is missing. A phrase is only picked once its audio is there; when none has it yet, the chime is played. Generating needs `entity_id`. With `"audio_source": "live"` nothing is generated: the picked phrase is sent to Home Assistant at the moment itself, and until it arrives nothing is heard — on a failure or after 10 s the chime plays instead, so a conversation is never blocked.
 
 Example `wakeup_ack.json`:
 

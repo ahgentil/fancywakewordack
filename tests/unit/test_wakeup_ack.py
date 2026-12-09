@@ -2,11 +2,17 @@
 
 import json
 import random
+from unittest.mock import MagicMock
 
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
+    HomeassistantActionRequest,
+    HomeassistantActionResponse,
     HomeAssistantStateResponse,
+    SubscribeHomeassistantServicesRequest,
     SubscribeHomeAssistantStateResponse,
     SubscribeHomeAssistantStatesRequest,
+    VoiceAssistantAnnounceFinished,
+    VoiceAssistantAnnounceRequest,
 )
 
 from linux_voice_assistant.models import DetectionResult
@@ -23,6 +29,7 @@ from linux_voice_assistant.wakeup_ack import (
     find_cached_audio,
     normalize_language,
 )
+from linux_voice_assistant.wakeup_ack_tts import ANNOUNCE_ACTION
 from tests.unit.conftest import make_satellite
 
 CONFIG = {
@@ -467,3 +474,81 @@ class TestLanguageEntitySubscription:
 
         played = sat.state.tts_player.play.call_args.args[0]
         assert "-pt-" in played
+
+
+class TestLivePhrase:
+    def test_picks_a_phrase_without_generated_audio(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "lists": {"wakeup": {"pt": ["Olá", "Bom dia"]}}})
+        assert ack.live_phrase(MOMENT_WAKEUP, [])[0] == "pt"
+        assert ack.live_phrase(MOMENT_WAKEUP, [])[1] in ("Olá", "Bom dia")
+
+    def test_mode_off_means_no_phrase(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "mode": {"wakeup": False}, "lists": {"wakeup": {"pt": ["Olá"]}}})
+        assert ack.live_phrase(MOMENT_WAKEUP, []) is None
+
+    def test_a_language_without_a_list_has_no_phrase(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "lists": {"wakeup": {"en": ["Hello"]}}})
+        assert ack.live_phrase(MOMENT_WAKEUP, []) is None
+
+    def test_unknown_audio_source_keeps_the_cache(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "bogus"})
+        assert ack.config.audio_source == "cache"
+
+
+class TestLiveMode:
+    def make_live_satellite(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}}})
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+        return sat, ack
+
+    def sent_action(self, sat):
+        return next(msg for call in sat.send_messages.call_args_list for msg in call.args[0] if isinstance(msg, HomeassistantActionRequest))
+
+    def test_wakeup_asks_home_assistant_and_plays_the_phrase(self, tmp_path):
+        sat, _ = self.make_live_satellite(tmp_path)
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        action = self.sent_action(sat)
+        assert {m.key: m.value for m in action.data} == {"entity_id": "assist_satellite.lva", "message": "Olá"}
+
+        responses = list(sat.handle_message(VoiceAssistantAnnounceRequest(text="Olá", media_id="http://ha.lan/api/tts_proxy/a.mp3")))
+
+        assert any(isinstance(response, VoiceAssistantAnnounceFinished) for response in responses)
+        assert sat.state.tts_player.play.call_args.args[0] == "http://ha.lan/api/tts_proxy/a.mp3"
+
+    def test_a_failed_action_falls_back_to_the_chime(self, tmp_path):
+        sat, _ = self.make_live_satellite(tmp_path)
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        list(sat.handle_message(HomeassistantActionResponse(call_id=self.sent_action(sat).call_id, success=False, error_message="boom")))
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
+
+    def test_a_timeout_falls_back_to_the_chime(self, tmp_path, monkeypatch):
+        timers = MagicMock()
+        monkeypatch.setattr("linux_voice_assistant.satellite.threading", timers)
+        sat, _ = self.make_live_satellite(tmp_path)
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+        _interval, on_timeout = timers.Timer.call_args.args
+        on_timeout(*timers.Timer.call_args.kwargs["args"])
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
+
+    def test_live_mode_generates_nothing(self, tmp_path):
+        sat, _ = self.make_live_satellite(tmp_path)
+
+        list(sat.handle_message(SubscribeHomeassistantServicesRequest()))
+
+        # Only the timer list is asked for, never the announcement of a phrase
+        assert not any(isinstance(msg, HomeassistantActionRequest) and msg.service == ANNOUNCE_ACTION for call in sat.send_messages.call_args_list for msg in call.args[0])
+
+    def test_the_chime_still_plays_without_a_phrase(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "fr", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}}})
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+
+        sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound

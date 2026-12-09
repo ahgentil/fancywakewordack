@@ -75,6 +75,7 @@ class AckConfig:
     language: str = AUTO_LANGUAGE  # "auto" or a language code to pin
     language_entity: Optional[str] = None  # Home Assistant entity exposing the language code
     entity_id: Optional[str] = None  # assist_satellite entity of this device, used when generating TTS
+    audio_source: str = "cache"  # "cache" (generated at startup) or "live" (synthesised at the moment itself)
     mode: Dict[str, bool] = field(default_factory=lambda: {moment: True for moment in MOMENTS})
     lists: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)  # phrase list kind -> language -> phrases
 
@@ -84,7 +85,7 @@ class AckConfig:
         Build the configuration from the parsed JSON file, ignoring keys this version does not know.
         :param data: Parsed content of the configuration file.
         """
-        known_keys = {"enabled", "language", "language_entity", "entity_id", "mode", "lists"}
+        known_keys = {"enabled", "language", "language_entity", "entity_id", "audio_source", "mode", "lists"}
         unknown_keys = sorted(set(data) - known_keys)
         if unknown_keys:
             _LOGGER.warning("Ignoring unknown wakeup acknowledgement settings: %s", ", ".join(unknown_keys))
@@ -93,6 +94,10 @@ class AckConfig:
         config.language = _string(data.get("language"), config.language, "language")
         config.language_entity = _optional_string(data.get("language_entity"), "language_entity")
         config.entity_id = _optional_string(data.get("entity_id"), "entity_id")
+        config.audio_source = _string(data.get("audio_source"), config.audio_source, "audio_source")
+        if config.audio_source not in ("cache", "live"):
+            _LOGGER.warning("Unknown audio_source %r in the wakeup acknowledgement configuration, using %r", config.audio_source, "cache")
+            config.audio_source = "cache"
         config.mode = _modes(data.get("mode"))
         config.lists = _lists(data.get("lists"))
         return config
@@ -295,6 +300,24 @@ class WakeupAck:
 
         _LOGGER.debug("Playing wake acknowledgement %r (%s): %s", phrase, language, audio)
         return str(audio)
+
+    def live_phrase(self, moment: str, detected_languages: Sequence[str] = ()) -> Optional[Tuple[str, str]]:
+        """
+        A random phrase to synthesise at the moment itself (``audio_source: live``),
+        picked without looking at the generated audio.
+        :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
+        :param detected_languages: ``trained_languages`` of the detected wake word.
+        :return: The language key of the used list and the phrase, or None when no list has phrases.
+        """
+        if not self.enabled or not self.config.mode.get(moment, True):
+            return None
+
+        kind = LIST_KIND_FOR_MOMENT.get(moment)
+        if kind is None:
+            _LOGGER.warning("Unknown wakeup acknowledgement moment: %s", moment)
+            return None
+
+        return self.selector.pick(kind, detected_languages, entity_language=self.entity_language)
 
 
 def _read_config_file(config_path: Optional[Path]) -> Optional[bytes]:
