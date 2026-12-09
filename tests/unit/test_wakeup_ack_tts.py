@@ -54,7 +54,7 @@ class TestGeneration:
         generator, _, sent = make_generator(tmp_path)
 
         generator.start()
-        assert [(m.key, m.value) for m in sent[0].data] == [("entity_id", "assist_satellite.lva"), ("message", "Olá"), ("preannounce", "false")]
+        assert [(m.key, m.value) for m in sent[0].data] == [("entity_id", "assist_satellite.lva"), ("message", "Olá")]
         assert sent[0].service == "assist_satellite.announce"
         assert sent[0].wants_response is False
         assert sent[0].call_id > 0

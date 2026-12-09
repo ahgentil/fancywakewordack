@@ -167,8 +167,8 @@ class AckTtsGenerator:
                     data=[
                         HomeassistantServiceMap(key="entity_id", value=self._ack.config.entity_id or ""),
                         HomeassistantServiceMap(key="message", value=phrase),
-                        # No chime before the phrase: the audio is only captured, not played
-                        HomeassistantServiceMap(key="preannounce", value="false"),
+                        # Home Assistant may send its chime before the phrase; the capture takes the phrase audio and ignores it.
+                        # It cannot be switched off here: the action carries text only, and the option wants a bool.
                     ],
                 )
             ]
