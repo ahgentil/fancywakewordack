@@ -16,17 +16,17 @@ This walks through a Pi 5 with a Jabra PHS002H handset, already running Home Ass
 
 ### 1. Push the fork to GitHub
 
-The add-on store builds the image from the repository, so the fork has to be reachable over GitHub — **public**, the add-on store has no credentials for private repositories. From the checkout of this repository:
+The add-on store builds the image from the repository, so the fork has to be reachable over GitHub — **public**, the add-on store has no credentials for private repositories. This checkout already has the repository `https://github.com/ahgentil/fancywakewordack` as the remote `myorigin`:
 
 ```sh
-gh repo create FancyWakewordLinuxVoiceAssistant --public --source . --push
+git push -u myorigin main --tags
 ```
 
-(Or fork it in the GitHub web interface and `git push` to it.) The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.7.0` is tagged in this repository.
+The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.7.1` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
 
 ### 2. Add the repository in Home Assistant
 
-*Settings → Add-ons → Add-on store → ⋮ → Repositories* and enter the URL of the fork, for example `https://github.com/ahgentil/FancyWakewordLinuxVoiceAssistant`. The store then shows the add-on **Assist Satellite (spoken ack)** under its repository.
+*Settings → Add-ons → Add-on store → ⋮ → Repositories* and enter the URL of the fork, for example `https://github.com/ahgentil/fancywakewordack`. The store then shows the add-on **Assist Satellite (spoken ack)** under its repository.
 
 If the store version of **Assist Satellite** is installed, uninstall it first (its settings survive: they are kept in `/share/assist_satellite`).
 
@@ -71,7 +71,7 @@ Put `sensor.assist_language` into `language_entity`. Without it the pinned `lang
 ## Updating the fork
 
 ```sh
-git tag v0.7.1 && git push --tags
+git tag v0.7.2 && git push --tags
 ```
 
 Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit, push the branch and *Check for updates* in the add-on store. Settings, phrases, generated audio and downloaded wake words all live in `/share/assist_satellite` and survive.
