@@ -13,7 +13,7 @@ import logging
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,7 +138,7 @@ class PhraseSelector:
         self._rng = rng if rng is not None else random.Random()
         self._last_phrase: Dict[str, str] = {}
 
-    def pick(self, kind: str, detected_languages: Sequence[str] = (), entity_language: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    def pick(self, kind: str, detected_languages: Sequence[str] = (), entity_language: Optional[str] = None, phrase_filter: Optional[Callable[[str, str], bool]] = None) -> Optional[Tuple[str, str]]:
         """
         A random phrase of a phrase list kind, with its language. The language comes from
         the first source that has one: the language entity, the pinned configuration
@@ -148,6 +148,9 @@ class PhraseSelector:
         :param kind: Phrase list kind, ``wakeup`` or ``processing``.
         :param detected_languages: ``trained_languages`` of the detected wake word.
         :param entity_language: Current state of the configured language entity, if any.
+        :param phrase_filter: Keeps only phrases this returns True for, called with the
+            language key of the list and the phrase. Without a fitting phrase there is
+            no acknowledgement (the caller keeps its chime).
         :return: The language key of the used list and the phrase, or None when no list has phrases.
         """
         candidates = self._language_candidates(detected_languages, entity_language)
@@ -159,6 +162,12 @@ class PhraseSelector:
             list_language, phrases = found
             if not phrases:
                 continue
+
+            if phrase_filter is not None:
+                phrases = [phrase for phrase in phrases if phrase_filter(list_language, phrase)]
+                if not phrases:
+                    _LOGGER.debug("No %s phrase of %s to play yet", kind, list_language)
+                    return None
 
             previous = self._last_phrase.get(kind)
             choices = [phrase for phrase in phrases if phrase != previous] or phrases
@@ -269,7 +278,12 @@ class WakeupAck:
             _LOGGER.warning("Unknown wakeup acknowledgement moment: %s", moment)
             return None
 
-        picked = self.selector.pick(kind, detected_languages, entity_language=self.entity_language)
+        picked = self.selector.pick(
+            kind,
+            detected_languages,
+            entity_language=self.entity_language,
+            phrase_filter=lambda list_language, phrase: find_cached_audio(self.cache_dir, kind, list_language, phrase) is not None,
+        )
         if picked is None:
             return None
 

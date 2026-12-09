@@ -113,7 +113,7 @@ The file is read at startup and again whenever it changes. It has these keys:
 
 The language of a phrase is taken from the state of `language_entity` when it is set, otherwise from the pinned `language`, otherwise from the languages the detected wake word was trained for.
 
-The audio is generated while LVA is connected and Home Assistant accepts actions from the device (the ESPHome integration setting "Allow the device to perform Home Assistant actions"): every phrase once at the first start of the process, so a new voice of the assistant is picked up at the next restart of LVA, and afterwards only phrases whose audio is missing. Until it is there, the chime is played. Generating needs `entity_id`.
+The audio is generated while LVA is connected and Home Assistant accepts actions from the device (the ESPHome integration setting "Allow the device to perform Home Assistant actions"): every phrase once at the first start of the process, so a new voice of the assistant is picked up at the next restart of LVA, and afterwards only phrases whose audio is missing. A phrase is only picked once its audio is there; when none has it yet, the chime is played. Generating needs `entity_id`.
 
 Example `wakeup_ack.json`:
 

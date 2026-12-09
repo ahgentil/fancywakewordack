@@ -35,7 +35,7 @@ _FIRST_CALL_ID = 1 << 30
 # An action that brings no audio this many times in a row stops the run (for example when its entity is wrong)
 _MAX_CONSECUTIVE_FAILURES = 3
 # The announcement of a phrase has to arrive within this time, or the phrase is skipped
-_GENERATE_TIMEOUT_SECONDS = 15.0
+_GENERATE_TIMEOUT_SECONDS = 30.0
 _DOWNLOAD_TIMEOUT_SECONDS = 30.0
 
 
@@ -70,6 +70,7 @@ class AckTtsGenerator:
         self._pending_call_id = _FIRST_CALL_ID
         self._consecutive_failures = 0
         self._timer: Optional[threading.Timer] = None
+        self._total = 0
 
     def start(self) -> None:
         """
@@ -84,6 +85,7 @@ class AckTtsGenerator:
             items = [item for item in items if find_cached_audio(self._ack.cache_dir, *item) is None]
 
         self._items = items
+        self._total = len(items)
         if not items:
             _LOGGER.debug("The wake word acknowledgement audio is up to date")
             return
@@ -150,7 +152,7 @@ class AckTtsGenerator:
         """
         self._cancel_timer()
         if not self._items:
-            _LOGGER.debug("All wake word acknowledgement audio is generated")
+            _LOGGER.info("All wake word acknowledgement audio is generated (%d phrase(s))", self._total)
             return
 
         kind, language, phrase = self._items[0]

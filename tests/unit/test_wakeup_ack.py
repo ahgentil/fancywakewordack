@@ -158,6 +158,17 @@ class TestPhraseSelection:
         config = AckConfig.from_dict({"lists": {"wakeup": {"pt": []}}})
         assert PhraseSelector(config).pick(LIST_KIND_WAKEUP, entity_language="pt") is None
 
+    def test_only_phrases_that_pass_the_filter_are_picked(self):
+        config = AckConfig.from_dict({"lists": {"wakeup": {"en": ["One", "Two"]}}})
+        selector = PhraseSelector(config)
+
+        for _ in range(10):
+            assert selector.pick(LIST_KIND_WAKEUP, ["en"], phrase_filter=lambda language, phrase: phrase == "Two") == ("en", "Two")
+
+    def test_a_filter_without_a_fitting_phrase_means_no_acknowledgement(self):
+        config = AckConfig.from_dict({"lists": {"wakeup": {"en": ["One", "Two"]}}})
+        assert PhraseSelector(config).pick(LIST_KIND_WAKEUP, ["en"], phrase_filter=lambda language, phrase: phrase == "Three") is None
+
 
 class TestCachedAudio:
     def test_finds_generated_audio(self, tmp_path):
@@ -187,6 +198,14 @@ class TestSoundFor:
         ack = make_ack(tmp_path)
         ack.entity_language = "pt"
         assert ack.sound_for(MOMENT_WAKEUP, []) is None
+
+    def test_only_phrases_with_generated_audio_are_picked(self, tmp_path):
+        ack = make_ack(tmp_path, plant=[(LIST_KIND_WAKEUP, "en", "Yes?")])
+        ack.entity_language = "en"
+        cached = find_cached_audio(ack.cache_dir, LIST_KIND_WAKEUP, "en", "Yes?")
+
+        for _ in range(10):
+            assert ack.sound_for(MOMENT_WAKEUP, []) == str(cached)
 
     def test_disabled_moment(self, tmp_path):
         ack = make_ack(tmp_path, config={**CONFIG, "mode": {"wakeup": False}}, plant=[(LIST_KIND_WAKEUP, "en", "Yes?")])
