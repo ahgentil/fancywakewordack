@@ -32,8 +32,10 @@ _LOGGER = logging.getLogger(__name__)
 ANNOUNCE_ACTION = "assist_satellite.announce"
 # Call ids of the generation are kept in their own range so they can never collide with the timer list requests
 _FIRST_CALL_ID = 1 << 30
-# An action that Home Assistant cannot perform this many times in a row stops the run (for example when its entity is wrong)
+# An action that brings no audio this many times in a row stops the run (for example when its entity is wrong)
 _MAX_CONSECUTIVE_FAILURES = 3
+# The announcement of a phrase has to arrive within this time, or the phrase is skipped
+_GENERATE_TIMEOUT_SECONDS = 15.0
 _DOWNLOAD_TIMEOUT_SECONDS = 30.0
 
 
@@ -67,6 +69,7 @@ class AckTtsGenerator:
         self._items: List[Tuple[str, str, str]] = []
         self._pending_call_id = _FIRST_CALL_ID
         self._consecutive_failures = 0
+        self._timer: Optional[threading.Timer] = None
 
     def start(self) -> None:
         """
@@ -119,39 +122,33 @@ class AckTtsGenerator:
 
     def handle_action_response(self, msg: HomeassistantActionResponse) -> bool:
         """
-        Take the answer of Home Assistant to a generation request. A failed action skips its
-        phrase; after too many failures in a row the run stops with a hint.
+        Take the answer of Home Assistant to a generation request. It arrives when the action
+        failed and, for an announce that never came, when the action returned without one.
+        Either way the phrase is skipped; after too many in a row the run stops with a hint.
         :param msg: The answer Home Assistant sent.
         :return: True when the answer belongs to the generation.
         """
         if not self._items or msg.call_id != self._pending_call_id:
             return False
+
         if msg.success:
-            return True
-
-        self._consecutive_failures += 1
-        if self._consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-            _LOGGER.warning(
-                "Home Assistant cannot generate the spoken wake word acknowledgements (%s). The wake-word chime is played instead. Check the entity_id in the acknowledgement configuration and that the device may perform Home Assistant actions",
-                msg.error_message or "no reason given",
-            )
-            self._items = []
-            return True
-
-        _LOGGER.debug("Home Assistant could not generate %r: %s", self._items[0][2], msg.error_message or "no reason given")
-        self._items.pop(0)
-        self._advance()
+            self._give_up("Home Assistant returned without an announcement for it")
+        else:
+            self._give_up(msg.error_message or "no reason given")
         return True
 
     def stop(self) -> None:
         """Abandon a running generation, for example because the connection to Home Assistant is gone."""
         self._items = []
+        self._cancel_timer()
 
     def _advance(self) -> None:
         """
         Ask Home Assistant to speak the next phrase. The announcement that comes back is taken
-        by :meth:`handle_announce_request`; a failed action by :meth:`handle_action_response`.
+        by :meth:`handle_announce_request`; a failed action by :meth:`handle_action_response`;
+        a phrase whose announcement stays away by :meth:`_on_timeout`.
         """
+        self._cancel_timer()
         if not self._items:
             _LOGGER.debug("All wake word acknowledgement audio is generated")
             return
@@ -163,7 +160,9 @@ class AckTtsGenerator:
             [
                 HomeassistantActionRequest(
                     service=ANNOUNCE_ACTION,
-                    wants_response=True,
+                    # A response would need a service that returns one; the announce and the
+                    # success/failure answer of Home Assistant come as their own messages
+                    wants_response=False,
                     call_id=self._pending_call_id,
                     data=[
                         HomeassistantServiceMap(key="entity_id", value=self._ack.config.entity_id or ""),
@@ -174,6 +173,44 @@ class AckTtsGenerator:
                 )
             ]
         )
+        self._timer = threading.Timer(_GENERATE_TIMEOUT_SECONDS, self._on_timeout, args=(self._pending_call_id,))
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _on_timeout(self, call_id: int) -> None:
+        """
+        Skip the phrase whose announcement did not arrive in time. Runs in its own thread.
+        :param call_id: Id of the request that got no announcement.
+        """
+        if not self._items or call_id != self._pending_call_id:
+            return
+        self._give_up(f"no announcement within {_GENERATE_TIMEOUT_SECONDS:.0f} s")
+
+    def _give_up(self, reason: str) -> None:
+        """
+        Skip the phrase being generated, or stop the whole run after too many failures in a row.
+        :param reason: Why the phrase brings no audio, for the log.
+        """
+        phrase = self._items[0][2]
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+            _LOGGER.warning(
+                "Home Assistant cannot generate the spoken wake word acknowledgements (%s). The wake-word chime is played instead. Check the entity_id in the acknowledgement configuration and that the device may perform Home Assistant actions",
+                reason,
+            )
+            self._items = []
+            self._cancel_timer()
+            return
+
+        _LOGGER.debug("Home Assistant generated no audio for %r: %s", phrase, reason)
+        self._items.pop(0)
+        self._advance()
+
+    def _cancel_timer(self) -> None:
+        """Stop the timer of the request being waited on, if any."""
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
 
     def _cache(self, kind: str, language: str, phrase: str, media_id: str) -> None:
         """

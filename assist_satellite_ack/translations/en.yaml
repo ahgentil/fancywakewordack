@@ -154,6 +154,12 @@ configuration:
     description: >-
       Turn off the peripheral WebSocket API entirely. Enable this if you do not
       use external LED or button hardware.
+  enable_sendspin_bridge:
+    name: Sendspin bridge
+    description: >-
+      Control a Sendspin player (for example the Music Assistant Local Audio
+      add-on) through its control socket. Keep it off unless such a player runs
+      and its socket is mounted into the add-on.
   enable_colored_debug:
     name: Colored debug logging
     description: >-

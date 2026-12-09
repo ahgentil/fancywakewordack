@@ -87,6 +87,13 @@ if bashio::config.true 'disable_peripheral_api'; then
     extra_args+=('--disable-peripheral-api')
 fi
 
+# Sendspin bridge (control of a Sendspin player such as the Music Assistant Local Audio add-on)
+if bashio::config.true 'enable_sendspin_bridge'; then
+    extra_args+=('--enable-sendspin-bridge' '1')
+else
+    extra_args+=('--enable-sendspin-bridge' '0')
+fi
+
 # Wake words: the models of the image are read-only under /usr/src, downloads and
 # custom models live under /share so they survive an add-on update.
 declare wake_word_root

@@ -1,5 +1,5 @@
 ---
-version: 0.7.1
+version: 0.7.2
 slug: assist_satellite_ack
 name: Assist Satellite (spoken ack)
 description: Turn the HA host into a voice assistant that acknowledges the wake word in a spoken phrase (Linux Voice Assistant fork)
@@ -37,14 +37,15 @@ options:
   peripheral_startup_wait: 2.0
   peripheral_volume_step: 0.05
   disable_peripheral_api: false
+  enable_sendspin_bridge: false
   debug_logging: false
   enable_colored_debug: false
   mute_sound: "/usr/src/sounds/mute_switch_on.flac"
   unmute_sound: "/usr/src/sounds/mute_switch_off.flac"
-  button_double_press_sound: "sounds/button_double_press.flac"
-  button_triple_press_sound: "sounds/button_triple_press.flac"
-  button_long_press_sound: "sounds/button_long_press.flac"
-  pipeline_ended_sound: "sounds/pipeline_ended_low.flac"
+  button_double_press_sound: "/usr/src/sounds/button_double_press.flac"
+  button_triple_press_sound: "/usr/src/sounds/button_triple_press.flac"
+  button_long_press_sound: "/usr/src/sounds/button_long_press.flac"
+  pipeline_ended_sound: "/usr/src/sounds/pipeline_ended_low.flac"
   preferences_file: "/share/assist_satellite/preferences.json"
   wakeup_ack_config: "/share/assist_satellite/wakeup_ack.json"
   wakeup_ack_cache_dir: "/share/assist_satellite/wakeup_ack_cache"
@@ -71,6 +72,7 @@ schema:
   peripheral_volume_step: "float(0,1)"
   peripheral_startup_wait: float
   disable_peripheral_api: bool
+  enable_sendspin_bridge: bool
   debug_logging: bool
   enable_colored_debug: bool
   listen_during_wake_sound: bool

@@ -56,7 +56,8 @@ class TestGeneration:
         generator.start()
         assert [(m.key, m.value) for m in sent[0].data] == [("entity_id", "assist_satellite.lva"), ("message", "Olá"), ("preannounce", "false")]
         assert sent[0].service == "assist_satellite.announce"
-        assert sent[0].wants_response is True
+        assert sent[0].wants_response is False
+        assert sent[0].call_id > 0
 
         assert announce(generator, "Olá") is True
         assert [(m.key, m.value) for m in sent[1].data if m.key == "message"] == [("message", "Sim?")]
@@ -94,6 +95,28 @@ class TestGeneration:
         generator.start()
 
         assert fail(generator, sent[0].call_id) is True
+
+        assert [(m.key, m.value) for m in sent[1].data if m.key == "message"] == [("message", "Sim?")]
+
+    def test_an_answer_without_announcement_skips_the_phrase(self, tmp_path):
+        generator, _, sent = make_generator(tmp_path)
+        generator.start()
+
+        # The action returned, but no announcement came: the entity may be wrong
+        assert generator.handle_action_response(HomeassistantActionResponse(call_id=sent[0].call_id, success=True)) is True
+
+        assert [(m.key, m.value) for m in sent[1].data if m.key == "message"] == [("message", "Sim?")]
+
+    def test_a_timeout_skips_the_phrase(self, tmp_path, monkeypatch):
+        import linux_voice_assistant.wakeup_ack_tts as wakeup_ack_tts
+
+        timers = MagicMock()
+        monkeypatch.setattr(wakeup_ack_tts, "threading", timers)
+        generator, _, sent = make_generator(tmp_path)
+        generator.start()
+
+        _interval, on_timeout = timers.Timer.call_args.args
+        on_timeout(*timers.Timer.call_args.kwargs["args"])
 
         assert [(m.key, m.value) for m in sent[1].data if m.key == "message"] == [("message", "Sim?")]
 
