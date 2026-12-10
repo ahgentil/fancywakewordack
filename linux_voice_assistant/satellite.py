@@ -95,8 +95,8 @@ class _LiveAck(NamedTuple):
     """A wake word acknowledgement Home Assistant is asked to speak right now (audio_source: live)."""
 
     phrase: str
-    done_callback: Callable[[], None]
-    fallback: str
+    done_callback: Optional[Callable[[], None]]
+    fallback: Optional[str]
     call_id: int
     timer: "threading.Timer"
 
@@ -655,13 +655,15 @@ class VoiceSatelliteProtocol(APIServer):
             self._emit(LVAEvent.THINKING)
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
-                processing = self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
-                if processing:
-                    _LOGGER.debug("Playing processing sound: %s", processing)
+                live = self._request_live_ack(MOMENT_PROCESSING, None, None, getattr(self.state, "processing_sound", None))
+                processing = None if live else self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
+                if live or processing:
+                    _LOGGER.debug("Playing processing sound: %s", processing or "live")
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    self.state.tts_player.play(processing)
+                    if not live and processing is not None:
+                        self.state.tts_player.play(processing)
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -981,7 +983,7 @@ class VoiceSatelliteProtocol(APIServer):
         wake_word = self.state.available_wake_words.get(detection.wake_word_id)
         return list(wake_word.trained_languages) if wake_word is not None else []
 
-    def _request_live_ack(self, moment: str, detection: Optional[DetectionResult], done_callback: Callable[[], None], fallback: str) -> bool:
+    def _request_live_ack(self, moment: str, detection: Optional[DetectionResult], done_callback: Optional[Callable[[], None]], fallback: Optional[str]) -> bool:
         """
         Ask Home Assistant to speak a random acknowledgement phrase right now
         (``audio_source: live``), see wakeup_ack.py. The phrase plays when its
@@ -989,8 +991,8 @@ class VoiceSatelliteProtocol(APIServer):
         fallback sound plays so the conversation is never blocked.
         :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
         :param detection: Detection result, giving the trained languages of the wake word.
-        :param done_callback: Called when the phrase or the fallback has finished playing.
-        :param fallback: The sound to play instead when Home Assistant does not speak.
+        :param done_callback: Called when the phrase or the fallback has finished playing, if any.
+        :param fallback: The sound to play instead when Home Assistant does not speak, if any.
         :return: True when Home Assistant was asked and the caller should not play a sound itself.
         """
         ack = self.state.wakeup_ack
@@ -1072,8 +1074,11 @@ class VoiceSatelliteProtocol(APIServer):
             return
         self._live_ack = None
         pending.timer.cancel()
-        _LOGGER.warning("Home Assistant did not speak the wake word acknowledgement %r (%s), playing the chime", pending.phrase, reason)
-        self.state.tts_player.play(pending.fallback, done_callback=pending.done_callback)
+        _LOGGER.warning("Home Assistant did not speak the wake word acknowledgement %r (%s), keeping its sound", pending.phrase, reason)
+        if pending.fallback is not None:
+            self.state.tts_player.play(pending.fallback, done_callback=pending.done_callback)
+        elif pending.done_callback is not None:
+            pending.done_callback()
 
     def _handle_home_assistant_state(self, msg: HomeAssistantStateResponse) -> None:
         """
@@ -1195,6 +1200,10 @@ class VoiceSatelliteProtocol(APIServer):
                     _LOGGER.debug("Skipping continued conversation: muted")
                     self._pipeline_active = False
                     self.unduck()
+                    return
+
+                fallback = self.state.continue_conversation_sound if (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound) else None
+                if self._request_live_ack(MOMENT_CONTINUED_CONVERSATION, None, self._on_continued_conversation_sound_finished, fallback):
                     return
 
                 sound = self._ack_sound(MOMENT_CONTINUED_CONVERSATION)

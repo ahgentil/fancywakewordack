@@ -497,7 +497,7 @@ class TestLivePhrase:
 
 class TestLiveMode:
     def make_live_satellite(self, tmp_path):
-        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}}})
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}, "processing": {"pt": ["Um segundo"]}}})
         sat = make_satellite(tmp_path, {"wakeup_ack": ack})
         sat.send_messages = MagicMock()
         return sat, ack
@@ -552,3 +552,51 @@ class TestLiveMode:
         sat.wakeup(MagicMock(wake_word="Hey Jarvis"))
 
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
+
+
+class TestLiveModeAllMoments:
+    def make_live_satellite(self, tmp_path):
+        ack = make_ack(tmp_path, config={"audio_source": "live", "language": "pt", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}, "processing": {"pt": ["Um segundo"]}}})
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+        return sat, ack
+
+    def sent_action(self, sat):
+        return next(msg for call in sat.send_messages.call_args_list for msg in call.args[0] if isinstance(msg, HomeassistantActionRequest))
+
+    def test_continued_conversation_speaks_live(self, tmp_path):
+        from unittest.mock import patch
+
+        sat, _ = self.make_live_satellite(tmp_path)
+        sat.send_messages = MagicMock()
+        sat._continue_conversation = True
+
+        with patch("linux_voice_assistant.satellite.threading.Timer") as timer:
+            sat._tts_finished()
+        timer.call_args.args[1]()
+
+        action = self.sent_action(sat)
+        assert {m.key: m.value for m in action.data} == {"entity_id": "assist_satellite.lva", "message": "Olá"}
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_processing_speaks_live(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_live_satellite(tmp_path)
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        action = self.sent_action(sat)
+        assert {m.key: m.value for m in action.data} == {"entity_id": "assist_satellite.lva", "message": "Um segundo"}
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_a_failure_without_a_fallback_runs_the_done_callback(self, tmp_path):
+        done = MagicMock()
+        sat, _ = self.make_live_satellite(tmp_path)
+
+        assert sat._request_live_ack(MOMENT_WAKEUP, None, done, None) is True  # pylint: disable=protected-access
+        list(sat.handle_message(HomeassistantActionResponse(call_id=self.sent_action(sat).call_id, success=False, error_message="boom")))
+
+        done.assert_called_once()
+        sat.state.tts_player.play.assert_not_called()
