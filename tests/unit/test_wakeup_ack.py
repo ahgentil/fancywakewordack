@@ -653,3 +653,70 @@ class TestLiveAckStaysInItsMoment:
         # the moment and drop its callback, which keeps the pipeline active for ever
         assert any(isinstance(response, VoiceAssistantAnnounceFinished) for response in responses)
         sat.state.tts_player.play.assert_not_called()
+
+
+class TestProcessingSpeak:
+    def make_sat(self, tmp_path, **overrides):
+        config = {"processing_source": "speak", "language": "pt", "tts_entity_id": "tts.piper", "media_player_entity_id": "media_player.lva", "lists": {"processing": {"pt": ["Um segundo"]}}}
+        config.update(overrides)
+        ack = make_ack(tmp_path, config=config)
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+        return sat, ack
+
+    def sent_action(self, sat):
+        return next(msg for call in sat.send_messages.call_args_list for msg in call.args[0] if isinstance(msg, HomeassistantActionRequest))
+
+    def test_the_processing_phrase_is_spoken_over_tts_speak(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_sat(tmp_path)
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        action = self.sent_action(sat)
+        assert action.service == "tts.speak"
+        assert {m.key: m.value for m in action.data} == {"entity_id": "tts.piper", "media_player_entity_id": "media_player.lva", "message": "Um segundo"}
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_a_failure_falls_back_to_the_chime(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_sat(tmp_path)
+        sat.state.thinking_sound_enabled = True
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        list(sat.handle_message(HomeassistantActionResponse(call_id=self.sent_action(sat).call_id, success=False, error_message="boom")))
+
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.processing_sound
+
+    def test_a_failure_after_the_run_does_not_replace_the_sound(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_sat(tmp_path)
+        sat.state.thinking_sound_enabled = True
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+        call_id = self.sent_action(sat).call_id
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
+
+        list(sat.handle_message(HomeassistantActionResponse(call_id=call_id, success=False, error_message="boom")))
+
+        # The pipeline ended sound of the ended run keeps playing untouched
+        assert sat.state.tts_player.play.call_count == 1
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
+
+    def test_missing_entities_keep_the_chime(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_sat(tmp_path, tts_entity_id=None, media_player_entity_id=None)
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        assert not any(isinstance(msg, HomeassistantActionRequest) for call in sat.send_messages.call_args_list for msg in call.args[0])
+        assert sat.state.tts_player.play.call_args.args[0] == sat.state.processing_sound
+
+    def test_unknown_processing_source_keeps_the_cache(self, tmp_path):
+        ack = make_ack(tmp_path, config={"processing_source": "bogus"})
+        assert ack.config.processing_source == "cache"

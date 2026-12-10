@@ -109,6 +109,9 @@ The file is read at startup and again whenever it changes. It has these keys:
 | `language_entity` | Entity id of a Home Assistant entity whose state is the current language code (for example a helper or a template sensor, see [behavior.md](behavior.md#spoken-acknowledgements)); the most reliable language source |
 | `entity_id` | Entity id of the assist satellite entity of this device (for example `assist_satellite.lva`); used to generate and speak the audio |
 | `audio_source` | `cache` (default): the audio is generated at startup and played instantly. `live`: Home Assistant speaks the wake word and continued conversation phrases at the moment itself (always the current voice, but the moment waits for the synthesis); the processing phrases are generated at startup |
+| `processing_source` | `cache` (default): the processing phrase comes from the generated audio. `speak`: Home Assistant speaks it at the moment itself over `tts.speak` (always the current voice; needs `tts_entity_id` and `media_player_entity_id`) |
+| `tts_entity_id` | TTS entity that speaks the processing phrase with `processing_source: "speak"` (for example `tts.piper`) |
+| `media_player_entity_id` | The media player entity of this device (for example `media_player.lva-88a29eda1476`), which `processing_source: "speak"` plays through |
 | `mode` | Which moments speak instead of their chime: `wakeup`, `continued_conversation` and `processing`, each `true` by default |
 | `lists` | The phrases: kind (`wakeup` or `processing`) → language → list of phrases |
 

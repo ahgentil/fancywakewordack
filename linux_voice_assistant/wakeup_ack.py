@@ -76,6 +76,9 @@ class AckConfig:
     language_entity: Optional[str] = None  # Home Assistant entity exposing the language code
     entity_id: Optional[str] = None  # assist_satellite entity of this device, used when generating TTS
     audio_source: str = "cache"  # "cache" (generated at startup) or "live" (synthesised at the moment itself)
+    processing_source: str = "cache"  # "cache" (generated at startup) or "speak" (tts.speak at the moment itself)
+    tts_entity_id: Optional[str] = None  # TTS entity to speak the processing phrase with (processing_source: speak)
+    media_player_entity_id: Optional[str] = None  # this device's media player entity (processing_source: speak)
     mode: Dict[str, bool] = field(default_factory=lambda: {moment: True for moment in MOMENTS})
     lists: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)  # phrase list kind -> language -> phrases
 
@@ -85,7 +88,7 @@ class AckConfig:
         Build the configuration from the parsed JSON file, ignoring keys this version does not know.
         :param data: Parsed content of the configuration file.
         """
-        known_keys = {"enabled", "language", "language_entity", "entity_id", "audio_source", "mode", "lists"}
+        known_keys = {"enabled", "language", "language_entity", "entity_id", "audio_source", "processing_source", "tts_entity_id", "media_player_entity_id", "mode", "lists"}
         unknown_keys = sorted(set(data) - known_keys)
         if unknown_keys:
             _LOGGER.warning("Ignoring unknown wakeup acknowledgement settings: %s", ", ".join(unknown_keys))
@@ -98,6 +101,12 @@ class AckConfig:
         if config.audio_source not in ("cache", "live"):
             _LOGGER.warning("Unknown audio_source %r in the wakeup acknowledgement configuration, using %r", config.audio_source, "cache")
             config.audio_source = "cache"
+        config.processing_source = _string(data.get("processing_source"), config.processing_source, "processing_source")
+        if config.processing_source not in ("cache", "speak"):
+            _LOGGER.warning("Unknown processing_source %r in the wakeup acknowledgement configuration, using %r", config.processing_source, "cache")
+            config.processing_source = "cache"
+        config.tts_entity_id = _optional_string(data.get("tts_entity_id"), "tts_entity_id")
+        config.media_player_entity_id = _optional_string(data.get("media_player_entity_id"), "media_player_entity_id")
         config.mode = _modes(data.get("mode"))
         config.lists = _lists(data.get("lists"))
         return config

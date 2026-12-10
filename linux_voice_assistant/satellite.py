@@ -89,6 +89,8 @@ _STOP_WORD_OWNER = "speech"
 _LIVE_ACK_FIRST_CALL_ID = 2 << 30
 # The phrase Home Assistant speaks for a live acknowledgement has to arrive within this time
 _LIVE_ACK_TIMEOUT_SECONDS = 10.0
+# Speaks a phrase through a media player; unlike the announce action it leaves a running pipeline alone
+_SPEAK_ACTION = "tts.speak"
 
 
 class _LiveAck(NamedTuple):
@@ -404,6 +406,8 @@ class VoiceSatelliteProtocol(APIServer):
         # Live wake word acknowledgement being waited on (audio_source: live)
         self._live_ack: Optional[_LiveAck] = None
         self._live_ack_call_id = _LIVE_ACK_FIRST_CALL_ID
+        # Processing phrase being spoken over tts.speak (processing_source: speak); 0 when none
+        self._processing_speak_call_id = 0
         self._disconnect_event = asyncio.Event()
         self._time_requests: Optional[asyncio.Task] = None
 
@@ -656,14 +660,18 @@ class VoiceSatelliteProtocol(APIServer):
             self._emit(LVAEvent.THINKING)
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
-                # Never a live phrase: asking Home Assistant for one during the run would cancel it
-                processing = self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
-                if processing:
-                    _LOGGER.debug("Playing processing sound: %s", processing)
+                # Never a live phrase through assist_satellite.announce: asking Home Assistant
+                # for one during the run would cancel it. "speak" synthesises over tts.speak,
+                # which plays through the media player and leaves the run alone.
+                spoken = self._request_spoken_processing()
+                processing = None if spoken else self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
+                if spoken or processing:
+                    _LOGGER.debug("Playing processing sound: %s", processing or "spoken")
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    self.state.tts_player.play(processing)
+                    if not spoken and processing is not None:
+                        self.state.tts_player.play(processing)
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -784,6 +792,7 @@ class VoiceSatelliteProtocol(APIServer):
             if self._ack_tts is not None:
                 self._ack_tts.handle_action_response(msg)
             self._handle_live_ack_response(msg)
+            self._handle_processing_speak_response(msg)
 
         elif isinstance(msg, GetTimeResponse):
             self.state.home_assistant_time_offset = clock_offset(msg.epoch_seconds, time.time())
@@ -1091,6 +1100,67 @@ class VoiceSatelliteProtocol(APIServer):
             self.state.tts_player.play(pending.fallback, done_callback=pending.done_callback)
         elif pending.done_callback is not None:
             pending.done_callback()
+
+    def _request_spoken_processing(self) -> bool:
+        """
+        Ask Home Assistant to speak a random processing phrase now over ``tts.speak``
+        (``processing_source: speak``). Unlike the announce action this leaves the running
+        conversation alone; the phrase plays through the media player when it is synthesised.
+        :return: True when Home Assistant was asked and the caller should not play a sound itself.
+        """
+        ack = self.state.wakeup_ack
+        if ack is None or ack.config.processing_source != "speak":
+            return False
+
+        if not ack.config.tts_entity_id or not ack.config.media_player_entity_id:
+            _LOGGER.info("The processing phrase cannot be spoken: tts_entity_id and media_player_entity_id are needed in the configuration")
+            return False
+
+        if ack.check_reload():
+            _LOGGER.info("The wake word acknowledgement configuration changed")
+
+        picked = ack.live_phrase(MOMENT_PROCESSING, [])
+        if picked is None:
+            return False
+
+        _language, phrase = picked
+        self._live_ack_call_id += 1
+        self._processing_speak_call_id = self._live_ack_call_id
+        _LOGGER.debug("Asking Home Assistant to speak the processing phrase %r (call %d)", phrase, self._processing_speak_call_id)
+        self.send_messages(
+            [
+                HomeassistantActionRequest(
+                    service=_SPEAK_ACTION,
+                    wants_response=False,
+                    call_id=self._processing_speak_call_id,
+                    data=[
+                        HomeassistantServiceMap(key="entity_id", value=ack.config.tts_entity_id),
+                        HomeassistantServiceMap(key="media_player_entity_id", value=ack.config.media_player_entity_id),
+                        HomeassistantServiceMap(key="message", value=phrase),
+                    ],
+                )
+            ]
+        )
+        return True
+
+    def _handle_processing_speak_response(self, msg: HomeassistantActionResponse) -> None:
+        """
+        Fall back to the chime when Home Assistant cannot speak the processing phrase.
+        :param msg: The answer Home Assistant sent.
+        """
+        if self._processing_speak_call_id == 0 or msg.call_id != self._processing_speak_call_id:
+            return
+        self._processing_speak_call_id = 0
+        if msg.success:
+            return
+
+        # The phrase plays through the media player when the synthesis succeeds; a failure
+        # falls back to the chime, but only while the moment that asked for it is still there
+        if self._intent_started and not self._tts_played:
+            _LOGGER.warning("Home Assistant cannot speak the processing phrase (%s), playing the chime", msg.error_message or "no reason given")
+            fallback = getattr(self.state, "processing_sound", None)
+            if fallback:
+                self.state.tts_player.play(fallback)
 
     def _handle_home_assistant_state(self, msg: HomeAssistantStateResponse) -> None:
         """
