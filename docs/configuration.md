@@ -108,7 +108,7 @@ The file is read at startup and again whenever it changes. It has these keys:
 | `language` | `"auto"` (default) or a language code like `"pt"` to pin the language of the phrases |
 | `language_entity` | Entity id of a Home Assistant entity whose state is the current language code (for example a helper or a template sensor, see [behavior.md](behavior.md#spoken-acknowledgements)); the most reliable language source |
 | `entity_id` | Entity id of the assist satellite entity of this device (for example `assist_satellite.lva`); used to generate and speak the audio |
-| `audio_source` | `cache` (default): the audio is generated at startup and played instantly. `live`: nothing is generated or cached; Home Assistant speaks the picked phrase at the moment itself (always the current voice, but the moment waits for the synthesis) |
+| `audio_source` | `cache` (default): the audio is generated at startup and played instantly. `live`: Home Assistant speaks the wake word and continued conversation phrases at the moment itself (always the current voice, but the moment waits for the synthesis); the processing phrases are generated at startup |
 | `mode` | Which moments speak instead of their chime: `wakeup`, `continued_conversation` and `processing`, each `true` by default |
 | `lists` | The phrases: kind (`wakeup` or `processing`) → language → list of phrases |
 

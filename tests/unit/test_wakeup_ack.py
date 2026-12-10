@@ -536,13 +536,19 @@ class TestLiveMode:
 
         assert sat.state.tts_player.play.call_args.args[0] == sat.state.wakeup_sound
 
-    def test_live_mode_generates_nothing(self, tmp_path):
+    def test_live_mode_generates_only_the_processing_phrases(self, tmp_path):
         sat, _ = self.make_live_satellite(tmp_path)
 
         list(sat.handle_message(SubscribeHomeassistantServicesRequest()))
 
-        # Only the timer list is asked for, never the announcement of a phrase
-        assert not any(isinstance(msg, HomeassistantActionRequest) and msg.service == ANNOUNCE_ACTION for call in sat.send_messages.call_args_list for msg in call.args[0])
+        # Only the processing phrases: asking for a phrase during a conversation would cancel it
+        spoken = [
+            {m.key: m.value for m in msg.data}.get("message")
+            for call in sat.send_messages.call_args_list
+            for msg in call.args[0]
+            if isinstance(msg, HomeassistantActionRequest) and msg.service == ANNOUNCE_ACTION
+        ]
+        assert spoken == ["Um segundo"]
 
     def test_the_chime_still_plays_without_a_phrase(self, tmp_path):
         ack = make_ack(tmp_path, config={"audio_source": "live", "language": "fr", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}}})
@@ -579,7 +585,7 @@ class TestLiveModeAllMoments:
         assert {m.key: m.value for m in action.data} == {"entity_id": "assist_satellite.lva", "message": "Olá"}
         sat.state.tts_player.play.assert_not_called()
 
-    def test_processing_speaks_live(self, tmp_path):
+    def test_processing_never_announces_during_the_run(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat, _ = self.make_live_satellite(tmp_path)
@@ -587,9 +593,26 @@ class TestLiveModeAllMoments:
 
         sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
 
-        action = self.sent_action(sat)
-        assert {m.key: m.value for m in action.data} == {"entity_id": "assist_satellite.lva", "message": "Um segundo"}
-        sat.state.tts_player.play.assert_not_called()
+        # Home Assistant cancels the running pipeline when it processes an announce action,
+        # so the processing phrase never asks for one during a conversation
+        assert not any(isinstance(msg, HomeassistantActionRequest) for call in sat.send_messages.call_args_list for msg in call.args[0])
+
+    def test_processing_plays_its_generated_phrase(self, tmp_path):
+        from aioesphomeapi import VoiceAssistantEventType
+
+        ack = make_ack(
+            tmp_path,
+            config={"audio_source": "live", "language": "pt", "entity_id": "assist_satellite.lva", "lists": {"wakeup": {"pt": ["Olá"]}, "processing": {"pt": ["Um segundo"]}}},
+            plant=[(LIST_KIND_PROCESSING, "pt", "Um segundo")],
+        )
+        sat = make_satellite(tmp_path, {"wakeup_ack": ack})
+        sat.send_messages = MagicMock()
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        played = sat.state.tts_player.play.call_args.args[0]
+        assert played.startswith(str(ack.cache_dir))
 
     def test_a_failure_without_a_fallback_runs_the_done_callback(self, tmp_path):
         done = MagicMock()
@@ -609,19 +632,24 @@ class TestLiveAckStaysInItsMoment:
         sat.send_messages = MagicMock()
         return sat, ack
 
-    def test_a_late_processing_ack_is_dropped(self, tmp_path):
-        from aioesphomeapi import VoiceAssistantEventType
+    def start_follow_up(self, sat):
+        """Run the delay after a reply in which Home Assistant asked a follow-up question."""
+        from unittest.mock import patch
 
+        sat._continue_conversation = True
+        with patch("linux_voice_assistant.satellite.threading.Timer") as timer:
+            sat._tts_finished()
+        timer.call_args.args[1]()
+
+    def test_a_late_ack_is_dropped_and_keeps_the_sound(self, tmp_path):
         sat, _ = self.make_live_satellite(tmp_path)
-        sat.state.thinking_sound_enabled = True
 
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
-        # The run ends without a reply before Home Assistant speaks the phrase
-        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {})
-        responses = list(sat.handle_message(VoiceAssistantAnnounceRequest(text="Um segundo", media_id="http://ha.lan/api/tts_proxy/a.mp3")))
+        self.start_follow_up(sat)
+        # The conversation is ended before Home Assistant speaks the phrase
+        sat._pipeline_active = False
+        responses = list(sat.handle_message(VoiceAssistantAnnounceRequest(text="Olá", media_id="http://ha.lan/api/tts_proxy/a.mp3")))
 
-        # The announcement is taken but not played: it would interrupt the pipeline ended sound
-        # and drop its callback, which keeps the pipeline active for ever (the wake word dies)
+        # The announcement is taken but not played: it would interrupt the sound that finishes
+        # the moment and drop its callback, which keeps the pipeline active for ever
         assert any(isinstance(response, VoiceAssistantAnnounceFinished) for response in responses)
-        assert sat.state.tts_player.play.call_count == 1
-        assert sat.state.tts_player.play.call_args.args[0] == sat.state.pipeline_ended_sound
+        sat.state.tts_player.play.assert_not_called()

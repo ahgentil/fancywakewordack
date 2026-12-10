@@ -1,5 +1,5 @@
 ---
-version: 0.8.3
+version: 0.8.4
 slug: assist_satellite_ack
 name: Assist Satellite (spoken ack)
 description: Turn the HA host into a voice assistant that acknowledges the wake word in a spoken phrase (Linux Voice Assistant fork)

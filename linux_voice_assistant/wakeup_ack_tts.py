@@ -13,7 +13,7 @@ import os
 import threading
 import urllib.parse
 import urllib.request
-from typing import TYPE_CHECKING, Callable, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, List, Optional, Tuple
 
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]  # pylint: disable=no-name-in-module
     HomeassistantActionRequest,
@@ -57,15 +57,17 @@ def download(url: str) -> Optional[bytes]:
 class AckTtsGenerator:
     """Generates the TTS audio of the acknowledgement phrases, one phrase at a time."""
 
-    def __init__(self, ack: WakeupAck, send: Callable[[Iterable["message.Message"]], None], fetch: Optional[Callable[[str], Optional[bytes]]] = None) -> None:
+    def __init__(self, ack: WakeupAck, send: Callable[[Iterable["message.Message"]], None], fetch: Optional[Callable[[str], Optional[bytes]]] = None, kinds: Optional[Collection[str]] = None) -> None:
         """
         :param ack: The wake word acknowledgement feature, whose cache is filled.
         :param send: Sends messages to Home Assistant on the connection that accepted actions.
         :param fetch: Downloads the audio of an announcement URL. Runs in its own thread; :func:`download` by default.
+        :param kinds: Phrase list kinds to generate (``wakeup``, ``processing``); all of them by default.
         """
         self._ack = ack
         self._send = send
         self._fetch = fetch if fetch is not None else download
+        self._kinds = kinds
         self._items: List[Tuple[str, str, str]] = []
         self._pending_call_id = _FIRST_CALL_ID
         self._consecutive_failures = 0
@@ -83,6 +85,8 @@ class AckTtsGenerator:
         items = phrase_items(self._ack.config)
         if not bootstrap:
             items = [item for item in items if find_cached_audio(self._ack.cache_dir, *item) is None]
+        if self._kinds is not None:
+            items = [item for item in items if item[0] in self._kinds]
 
         self._items = items
         self._total = len(items)

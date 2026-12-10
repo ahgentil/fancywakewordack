@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Iterable
 from functools import partial
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Union
+from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Set, Union
 
 # pylint: disable=no-name-in-module
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
@@ -76,7 +76,7 @@ from .wake_word.wake_word_detection import has_active_wake_word, stored_slot_sen
 from .wake_word.wake_word_download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
-from .wakeup_ack import MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
+from .wakeup_ack import LIST_KIND_PROCESSING, MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
 from .wakeup_ack_tts import ANNOUNCE_ACTION, AckTtsGenerator
 
 _LOGGER = logging.getLogger(__name__)
@@ -656,15 +656,14 @@ class VoiceSatelliteProtocol(APIServer):
             self._emit(LVAEvent.THINKING)
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
-                live = self._request_live_ack(MOMENT_PROCESSING, None, None, getattr(self.state, "processing_sound", None))
-                processing = None if live else self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
-                if live or processing:
-                    _LOGGER.debug("Playing processing sound: %s", processing or "live")
+                # Never a live phrase: asking Home Assistant for one during the run would cancel it
+                processing = self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
+                if processing:
+                    _LOGGER.debug("Playing processing sound: %s", processing)
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    if not live and processing is not None:
-                        self.state.tts_player.play(processing)
+                    self.state.tts_player.play(processing)
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -1429,14 +1428,20 @@ class VoiceSatelliteProtocol(APIServer):
             return
 
         if ack.config.audio_source == "live":
-            _LOGGER.info("The wake word acknowledgements are spoken live (audio_source: live), nothing is generated")
-            return
+            # A live phrase is spoken through assist_satellite.announce, and Home Assistant
+            # cancels a running pipeline when it processes one. The wake word and the continued
+            # conversation ask for one while no pipeline runs; the processing phrase speaks
+            # during one, so it is generated at startup and played from the cache instead.
+            _LOGGER.info("The wake word acknowledgements are spoken live (audio_source: live); the processing phrases are generated")
+            kinds: Optional[Collection[str]] = (LIST_KIND_PROCESSING,)
+        else:
+            kinds = None
 
         if not ack.config.entity_id:
             _LOGGER.info("Spoken wake word acknowledgements stay silent until entity_id is set in their configuration")
             return
 
-        self._ack_tts = AckTtsGenerator(ack, self.send_messages)
+        self._ack_tts = AckTtsGenerator(ack, self.send_messages, kinds=kinds)
         self._ack_tts.start()
 
     def _stop_ack_tts_generation(self) -> None:

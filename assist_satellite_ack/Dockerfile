@@ -6,7 +6,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Where the Linux Voice Assistant fork lives on GitHub and which version to build.
 # Point LVA_REPOSITORY at the fork when it sits somewhere else (it must be public,
 # the Home Assistant add-on store clones it without credentials).
-ARG LVA_VERSION=0.8.3
+ARG LVA_VERSION=0.8.4
 ARG LVA_REPOSITORY=https://github.com/ahgentil/fancywakewordack
 
 WORKDIR /usr/src
