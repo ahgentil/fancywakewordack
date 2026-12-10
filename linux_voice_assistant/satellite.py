@@ -99,6 +99,7 @@ class _LiveAck(NamedTuple):
     fallback: Optional[str]
     call_id: int
     timer: "threading.Timer"
+    wanted: Callable[[], bool]
 
 
 _DUPLICATE_WAKE_UP_CODE = "duplicate_wake_up_detected"
@@ -1011,7 +1012,13 @@ class VoiceSatelliteProtocol(APIServer):
         call_id = self._live_ack_call_id
         timer = threading.Timer(_LIVE_ACK_TIMEOUT_SECONDS, self._on_live_ack_timeout, args=(call_id,))
         timer.daemon = True
-        self._live_ack = _LiveAck(phrase=phrase, done_callback=done_callback, fallback=fallback, call_id=call_id, timer=timer)
+        # The phrase is only played while the moment that asked for it is still waiting for it
+        guards = {
+            MOMENT_WAKEUP: lambda: self._pipeline_active and not self._is_streaming_audio,
+            MOMENT_CONTINUED_CONVERSATION: lambda: self._pipeline_active,
+            MOMENT_PROCESSING: lambda: self._intent_started and not self._tts_played,
+        }
+        self._live_ack = _LiveAck(phrase=phrase, done_callback=done_callback, fallback=fallback, call_id=call_id, timer=timer, wanted=guards.get(moment, lambda: True))
         timer.start()
 
         _LOGGER.debug("Asking Home Assistant to speak %r (call %d)", phrase, call_id)
@@ -1042,6 +1049,12 @@ class VoiceSatelliteProtocol(APIServer):
         pending = self._live_ack
         self._live_ack = None
         pending.timer.cancel()
+        if not pending.wanted():
+            # The moment that asked for it is over: playing now would interrupt the sound that
+            # finishes that moment and drop its callback (for example the pipeline ended sound)
+            _LOGGER.debug("The live wake word acknowledgement %r arrived after its moment, dropping it", pending.phrase)
+            return True
+
         _LOGGER.debug("Playing the live wake word acknowledgement %r", pending.phrase)
         self.state.tts_player.play(msg.media_id, done_callback=pending.done_callback)
         return True
