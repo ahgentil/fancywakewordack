@@ -67,3 +67,27 @@ class TestOverrideFile:
 
     def test_a_missing_file_keeps_the_built_in_phrases(self, tmp_path):
         assert PhraseStore(tmp_path / "absent.json").pick("wakeup", "pt") is not None
+
+
+class TestOldShapeFile:
+    def test_the_phrases_of_an_earlier_version_are_used(self, tmp_path):
+        import json as json_module
+
+        path = tmp_path / "wakeup_ack.json"
+        path.write_text(
+            json_module.dumps(
+                {
+                    "enabled": True,
+                    "language": "auto",
+                    "entity_id": "assist_satellite.lva",
+                    "mode": {"wakeup": True},
+                    "lists": {"wakeup": {"pt": ["Olá antigo"]}, "processing": {"pt": ["Um segundo antigo"]}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        store = PhraseStore(path)
+
+        assert store.pick("wakeup", "pt") == "Olá antigo"
+        assert store.pick("processing", "pt") == "Um segundo antigo"

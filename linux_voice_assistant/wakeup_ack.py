@@ -21,7 +21,7 @@ import json
 import logging
 import random
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -146,6 +146,11 @@ class PhraseStore:
             _LOGGER.warning("The wake word acknowledgement phrase file %s must be a JSON object, keeping the built-in phrases", self._override_file)
             return
 
+        if "lists" in data:
+            # A file of the earlier versions kept the phrases under "lists" and had more keys
+            _LOGGER.info("The wake word acknowledgement phrase file %s is from an earlier version: its phrase lists are used and its other keys are ignored", self._override_file)
+            data = _phrases_of_the_old_shape(data)
+
         for language, kinds in data.items():
             if not isinstance(kinds, dict):
                 _LOGGER.warning("Ignoring the phrases of %r in %s: they must be an object of phrase lists", language, self._override_file)
@@ -157,3 +162,20 @@ class PhraseStore:
                 self._phrases.setdefault(kind, {})[str(language)] = list(phrases)
 
         _LOGGER.debug("The wake word acknowledgement phrases of %s are in use", self._override_file)
+
+
+def _phrases_of_the_old_shape(data: Dict[str, Any]) -> Dict[str, Dict[str, List[str]]]:
+    """
+    The phrases of an earlier configuration file, which kept them under ``lists``
+    (kind -> language -> phrases) instead of (language -> kind -> phrases).
+    """
+    phrases: Dict[str, Dict[str, List[str]]] = {}
+    lists = data.get("lists")
+    if isinstance(lists, dict):
+        for kind, languages in lists.items():
+            if not isinstance(languages, dict):
+                continue
+            for language, items in languages.items():
+                if isinstance(items, list) and all(isinstance(phrase, str) for phrase in items):
+                    phrases.setdefault(str(language), {})[str(kind)] = list(items)
+    return phrases
