@@ -6,7 +6,8 @@ from linux_voice_assistant.ha_gateway import AssistantInfo, HaGateway
 
 MAC = "88:A2:9E:DA:14:76"
 
-DEVICE = {"id": "device-1", "identifiers": [["esphome", "88:a2:9e:da:14:76"]]}
+# The MAC of an ESPHome device is in its connections, its identifiers name the node
+DEVICE = {"id": "device-1", "identifiers": [["esphome", "lva-88a29eda1476"]], "connections": [["mac", "88:a2:9e:da:14:76"]]}
 ENTITIES = [{"entity_id": "assist_satellite.lva", "device_id": "device-1"}]
 CONFIGURATION = {"pipeline_entity_id": "select.lva_pipeline"}
 STATES = [{"entity_id": "select.lva_pipeline", "state": "Super Mic PT"}]
@@ -100,3 +101,25 @@ class TestTtsUrl:
 
         assert gateway.tts_url("Um segundo") is None
         gateway._http_json.assert_not_called()  # pylint: disable=protected-access
+
+
+class TestDeviceLookup:
+    def test_the_mac_is_found_in_the_connections(self):
+        gateway = make_gateway(default_answers())
+        assert gateway._device_id() == "device-1"  # pylint: disable=protected-access
+
+    def test_the_mac_is_found_in_the_identifiers(self):
+        answers = default_answers()
+        answers["config/device_registry/list"] = [{"id": "device-1", "identifiers": [["esphome", "88:a2:9e:da:14:76"]]}]
+        gateway = make_gateway(answers)
+        assert gateway._device_id() == "device-1"  # pylint: disable=protected-access
+
+    def test_an_unknown_device_is_named_in_the_log(self, caplog):
+        answers = default_answers()
+        answers["config/device_registry/list"] = [{"id": "device-1", "identifiers": [["esphome", "something-else"]], "connections": [["mac", "00:11:22:33:44:55"]]}]
+        gateway = make_gateway(answers)
+
+        with caplog.at_level("WARNING"):
+            assert gateway._device_id() is None  # pylint: disable=protected-access
+
+        assert "001122334455" in caplog.text

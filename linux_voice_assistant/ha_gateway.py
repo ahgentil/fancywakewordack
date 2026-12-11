@@ -161,16 +161,25 @@ class HaGateway:
 
     def _device_id(self) -> Optional[str]:
         """The device of this satellite in Home Assistant, found by its MAC address."""
-        for device in self._ws_array({"type": "config/device_registry/list"}):
-            identifiers = (
-                {str(identifier).replace(":", "").lower() for pair in (device.get("identifiers") or []) for identifier in (pair if isinstance(pair, list) else [pair])}
-                if isinstance(device, dict)
-                else set()
-            )
-            if self._mac in identifiers:
+        devices = [device for device in self._ws_array({"type": "config/device_registry/list"}) if isinstance(device, dict)]
+        for device in devices:
+            known = {
+                str(value).replace(":", "").lower() for pair in list(device.get("identifiers") or []) + list(device.get("connections") or []) for value in (pair if isinstance(pair, list) else [pair])
+            }
+            if self._mac in known:
                 device_id = device.get("id")
                 return str(device_id) if device_id else None
-        _LOGGER.warning("Home Assistant has no device for the MAC %s", self._mac)
+
+        # A device that is found in a different way: the identifiers and connections of what Home Assistant knows
+        seen = sorted(
+            {
+                str(value).replace(":", "").lower()
+                for device in devices
+                for pair in list(device.get("identifiers") or []) + list(device.get("connections") or [])
+                for value in (pair if isinstance(pair, list) else [pair])
+            }
+        )
+        _LOGGER.warning("Home Assistant has no device for the MAC %s; it knows %s", self._mac, seen)
         return None
 
     def _pipeline_entity_id(self, device_id: str) -> Optional[str]:
