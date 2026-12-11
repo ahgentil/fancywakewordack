@@ -116,3 +116,15 @@ class TestSwitch:
         assert sat.state.spoken_ack_enabled is True
         assert sat.state.preferences.spoken_ack == 1
         assert json.loads(sat.state.preferences_path.read_text(encoding="utf-8"))["spoken_ack"] == 1
+
+
+class TestAssistantEntities:
+    def test_the_entities_show_the_selected_assistant(self, tmp_path, monkeypatch):
+        from linux_voice_assistant.entity import AssistantTextEntity
+
+        sat, _ = make_spoken_satellite(tmp_path, monkeypatch)
+        sat._assistant_info = GATEWAY_ANSWERS  # pylint: disable=protected-access
+
+        texts = [entity for entity in sat.state.entities if isinstance(entity, AssistantTextEntity)]
+        assert [entity.object_id for entity in texts] == ["assistant", "tts_language", "tts_voice"]
+        assert [entity.state_message().state for entity in texts] == ["Super Mic PT", "pt", "pt_BR-faber-medium"]

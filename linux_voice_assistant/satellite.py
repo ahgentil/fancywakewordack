@@ -51,6 +51,7 @@ from pyopen_wakeword import OpenWakeWord
 from .api_server import APIServer
 from .entity import (
     SENDSPIN_URI_PREFIX,
+    AssistantTextEntity,
     ButtonEventSensorEntity,
     ButtonLockEntity,
     LEDLightEntity,
@@ -62,6 +63,7 @@ from .entity import (
     WakeWord1SensitivityNumberEntity,
     WakeWord2SensitivityNumberEntity,
 )
+from .ha_gateway import AssistantInfo
 from .home_assistant_time import check_clock_offset, clock_offset, request_time_periodically
 from .models import DetectionResult, ServerState
 from .network import describe_peer
@@ -79,6 +81,9 @@ _LOGGER = logging.getLogger(__name__)
 # Error code Home Assistant sends to the satellites that lost a wake word to another one
 # (homeassistant/components/assist_pipeline, DuplicateWakeUpDetectedError).
 _STOP_WORD_OWNER = "speech"
+
+# The selected voice assistant is shown in entities and re-read in this interval
+_ASSISTANT_REFRESH_SECONDS = 60.0
 
 
 _DUPLICATE_WAKE_UP_CODE = "duplicate_wake_up_detected"
@@ -222,6 +227,27 @@ class VoiceSatelliteProtocol(APIServer):
         spoken_ack_switch.update_get_thinking_sound_enabled(lambda: self.state.spoken_ack_enabled)
         spoken_ack_switch.update_set_thinking_sound_enabled(self._set_spoken_ack_enabled)
         spoken_ack_switch.sync_with_state()
+
+        # Read-only entities that show the selected voice assistant (ha_gateway.py)
+        self._assistant_info: Optional[AssistantInfo] = self.state.ha_gateway.cached_info() if self.state.ha_gateway is not None else None
+        for object_id, name, icon, field in (
+            ("assistant", "Assistant", "mdi:account-voice", "name"),
+            ("tts_language", "TTS Language", "mdi:translate", "language"),
+            ("tts_voice", "TTS Voice", "mdi:account-music", "voice"),
+        ):
+            existing = next((entity for entity in self.state.entities if isinstance(entity, AssistantTextEntity) and entity.object_id == object_id), None)
+            if existing is not None:
+                continue
+            self.state.entities.append(
+                AssistantTextEntity(
+                    server=self,
+                    key=len(state.entities),
+                    name=name,
+                    object_id=object_id,
+                    get_value=self._assistant_text(field),
+                    icon=icon,
+                )
+            )
 
         # Add/update Wake Word 1 sensitivity number entity
         sensitivity_1_entity = self.state.sensitivity_1_number_entity
@@ -1181,6 +1207,32 @@ class VoiceSatelliteProtocol(APIServer):
         if owner != "timer":
             self.state.alarm_player.unduck(owner=owner)
 
+    def _assistant_text(self, field: str) -> Callable[[], str]:
+        """A reader for one value of the selected voice assistant (name, language or voice)."""
+
+        def value() -> str:
+            info = self._assistant_info
+            if info is None:
+                return ""
+            return {"name": info.name, "language": info.language, "voice": info.tts_voice or info.tts_engine}[field]
+
+        return value
+
+    async def _refresh_assistant_entities(self) -> None:
+        """Keep the assistant entities up to date; the user may switch the assistant."""
+        while True:
+            await asyncio.sleep(_ASSISTANT_REFRESH_SECONDS)
+            gateway = self.state.ha_gateway
+            loop = self._loop
+            if gateway is None or loop is None:
+                continue
+            info = await loop.run_in_executor(None, gateway.assistant_info)
+            if info != self._assistant_info:
+                self._assistant_info = info
+                for entity in self.state.entities:
+                    if isinstance(entity, AssistantTextEntity):
+                        entity.push_state()
+
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
         self._peer = describe_peer(transport.get_extra_info("peername"))
@@ -1301,6 +1353,7 @@ class VoiceSatelliteProtocol(APIServer):
 
             if self._loop is not None and self._time_requests is None:
                 self._time_requests = self._loop.create_task(request_time_periodically(self.send_messages))
+                self._loop.create_task(self._refresh_assistant_entities())
 
     def _request_timer_list(self) -> None:
         call_id = self.state.timer_sync.start_request()

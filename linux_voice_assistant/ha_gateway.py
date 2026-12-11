@@ -78,6 +78,10 @@ class HaGateway:
                 _LOGGER.debug("The selected voice assistant is %s (language %s, TTS %s/%s)", info.name, info.language, info.tts_engine, info.tts_voice)
             return info
 
+    def cached_info(self) -> Optional[AssistantInfo]:
+        """The selected voice assistant as it was last read, without asking Home Assistant now."""
+        return self._info
+
     def tts_url(self, text: str) -> Optional[str]:
         """
         The audio of a phrase, spoken by the selected assistant: its TTS engine, voice and language.

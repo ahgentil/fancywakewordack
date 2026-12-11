@@ -18,6 +18,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     ListEntitiesRequest,
     ListEntitiesSelectResponse,
     ListEntitiesSwitchResponse,
+    ListEntitiesTextSensorResponse,
     MediaPlayerCommandRequest,
     MediaPlayerStateResponse,
     NumberCommandRequest,
@@ -27,6 +28,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     SubscribeHomeAssistantStatesRequest,
     SwitchCommandRequest,
     SwitchStateResponse,
+    TextSensorStateResponse,
 )
 from aioesphomeapi.model import (
     ColorMode,
@@ -1110,3 +1112,43 @@ SecondWakeWordSensitivityNumberEntity = WakeWord2SensitivityNumberEntity
 
 
 # -----------------------------------------------------------------------------
+
+
+class AssistantTextEntity(ESPHomeEntity):
+    """A read-only text sensor that shows one value about the selected voice assistant."""
+
+    def __init__(
+        self,
+        server: APIServer,
+        key: int,
+        name: str,
+        object_id: str,
+        get_value: Callable[[], str],
+        icon: str,
+    ) -> None:
+        ESPHomeEntity.__init__(self, server)
+
+        self.key = key
+        self.name = name
+        self.object_id = object_id
+        self.icon = icon
+        self._get_value = get_value
+
+    def state_message(self) -> TextSensorStateResponse:
+        return TextSensorStateResponse(key=self.key, state=self._get_value())
+
+    def push_state(self) -> None:
+        """Send the current value to Home Assistant."""
+        self.server.send_messages([self.state_message()])
+
+    def handle_message(self, msg: message.Message) -> Iterable[message.Message]:
+        if isinstance(msg, ListEntitiesRequest):
+            yield ListEntitiesTextSensorResponse(
+                object_id=self.object_id,
+                key=self.key,
+                name=self.name,
+                icon=self.icon,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            )
+        elif isinstance(msg, SubscribeHomeAssistantStatesRequest):
+            yield self.state_message()
