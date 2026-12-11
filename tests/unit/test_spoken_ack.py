@@ -128,3 +128,30 @@ class TestAssistantEntities:
         texts = [entity for entity in sat.state.entities if isinstance(entity, AssistantTextEntity)]
         assert [entity.object_id for entity in texts] == ["assistant", "tts_language", "tts_voice"]
         assert [entity.state_message().state for entity in texts] == ["Super Mic PT", "pt", "pt_BR-faber-medium"]
+
+
+class TestFollowUpAfterAQuestion:
+    def run_follow_up(self, sat, reply_text):
+        from unittest.mock import patch
+
+        sat._continue_conversation = True  # pylint: disable=protected-access
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START, {"text": reply_text})
+        with patch("linux_voice_assistant.satellite.threading.Timer") as timer:
+            sat._tts_finished()  # pylint: disable=protected-access
+        timer.call_args.args[1]()
+
+    def test_no_ack_when_the_reply_is_a_question(self, tmp_path, monkeypatch):
+        sat, gateway = make_spoken_satellite(tmp_path, monkeypatch)
+
+        self.run_follow_up(sat, "How can I help you?")
+
+        gateway.tts_url.assert_not_called()
+        sat.state.tts_player.play.assert_not_called()
+
+    def test_the_ack_speaks_when_the_reply_is_a_statement(self, tmp_path, monkeypatch):
+        sat, gateway = make_spoken_satellite(tmp_path, monkeypatch)
+
+        self.run_follow_up(sat, "The light is on.")
+
+        gateway.tts_url.assert_called_once()
+        assert sat.state.tts_player.play.call_args.args[0] == "http://ha.lan/api/tts_proxy/a.mp3"

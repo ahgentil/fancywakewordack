@@ -418,6 +418,7 @@ class VoiceSatelliteProtocol(APIServer):
         # HA ended the run after speech recognition, so something else (e.g. an automation) handles the transcript.
         self._intent_started = False
         self._stt_text_received = False
+        self._tts_text = ""  # the last spoken reply, deciding whether a follow-up needs an acknowledgement
         self._continue_conversation = False
         self._announce_ducking = False
         # Phrase that started the conversation. HA selects the pipeline from it, so a
@@ -721,6 +722,7 @@ class VoiceSatelliteProtocol(APIServer):
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START:
             tts_text = data.get("text", "").strip()
+            self._tts_text = tts_text
             if tts_text:
                 self._emit(LVAEvent.TTS_TEXT, {"text": tts_text})
                 _LOGGER.debug("TTS response text: %s", tts_text)
@@ -1128,6 +1130,12 @@ class VoiceSatelliteProtocol(APIServer):
                     _LOGGER.debug("Skipping continued conversation: muted")
                     self._pipeline_active = False
                     self.unduck()
+                    return
+
+                if self._tts_text.rstrip().endswith("?"):
+                    # The reply is itself an invitation to answer: no phrase, just listen
+                    _LOGGER.debug("Continuing conversation without a sound: the reply is a question")
+                    self._send_continued_conversation_request()
                     return
 
                 fallback = self.state.continue_conversation_sound if (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound) else None
