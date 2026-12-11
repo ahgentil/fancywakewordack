@@ -18,6 +18,7 @@ from pymicro_wakeword import MicroWakeWordFeatures
 from pyopen_wakeword import OpenWakeWord, OpenWakeWordFeatures
 
 from .encryption import encryption_key_path, read_or_create_encryption_key
+from .ha_gateway import HaGateway
 from .microphone import (
     MicrophoneActivity,
     ReconnectingRecorder,
@@ -49,7 +50,7 @@ from .util import (
 from .wake_word.wake_word import load_available_wake_words, load_stop_model, load_wake_models, wake_word_ids_for_selections, wake_word_selections_for_ids
 from .wake_word.wake_word_detection import ActiveWakeWord, apply_sensitivities, gate_wake_words, process_wake_words, select_active_wake_words, stored_slot_sensitivities, wake_words_need_refresh
 from .wake_word.wake_word_names import replace_hidden_wake_words
-from .wakeup_ack import WakeupAck
+from .wakeup_ack import PhraseStore
 from .webrtc import WebRTCProcessor
 from .zeroconf import start_discovery
 
@@ -246,16 +247,6 @@ async def main() -> None:
         "--preferences-file",
         default=_REPO_DIR / "preferences.json",
         help="Directory and file name for the preferences JSON file",
-    )
-    parser.add_argument(
-        "--wakeup-ack-config",
-        default=os.environ.get("WAKEUP_ACK_CONFIG"),
-        help="JSON file with the spoken wake-word acknowledgements (phrases per language). " "Default: wakeup_ack.json next to the preferences file. A missing file keeps the wake-word chime",
-    )
-    parser.add_argument(
-        "--wakeup-ack-cache-dir",
-        default=os.environ.get("WAKEUP_ACK_CACHE_DIR"),
-        help="Directory for the generated TTS audio of the acknowledgement phrases (default: wakeup_ack_cache next to the configuration file)",
     )
     parser.add_argument(
         "--host",
@@ -598,10 +589,10 @@ async def main() -> None:
 
     sendspin_player, sendspin_stream_ducker = create_sendspin_player(args.enable_sendspin_bridge == 1, args.sendspin_control_dir, args.sendspin_player_duck_mode, preferences)
 
-    wakeup_ack = WakeupAck.load(
-        Path(args.wakeup_ack_config) if args.wakeup_ack_config else preferences_path.parent / "wakeup_ack.json",
-        cache_dir=Path(args.wakeup_ack_cache_dir) if args.wakeup_ack_cache_dir else None,
-    )
+    phrase_store = PhraseStore(preferences_path.parent / "wakeup_ack.json")
+    ha_gateway = HaGateway(mac_address)
+    if not ha_gateway.available():
+        _LOGGER.debug("No Home Assistant token in the environment: the spoken wake word acknowledgements keep the chime")
 
     state = ServerState(
         name=device_name,
@@ -651,7 +642,8 @@ async def main() -> None:
         audio_input_channels=args.audio_input_channels,
         timer_max_ring_seconds=args.timer_max_ring_seconds,
         listen_during_wake_sound=args.listen_during_wake_sound,
-        wakeup_ack=wakeup_ack,
+        phrase_store=phrase_store,
+        ha_gateway=ha_gateway,
     )
 
     if default_wake_words_loaded:

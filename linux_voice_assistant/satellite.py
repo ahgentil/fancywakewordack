@@ -1,14 +1,12 @@
 """Voice satellite protocol."""
 
 import asyncio
-import json
 import logging
 import threading
 import time
 from collections.abc import Iterable
 from functools import partial
-from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Set, Union
-from urllib.parse import urlencode
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 # pylint: disable=no-name-in-module
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
@@ -16,10 +14,7 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     DeviceInfoRequest,
     DeviceInfoResponse,
     GetTimeResponse,
-    HomeassistantActionRequest,
     HomeassistantActionResponse,
-    HomeassistantServiceMap,
-    HomeAssistantStateResponse,
     LightCommandRequest,
     ListEntitiesDoneResponse,
     ListEntitiesRequest,
@@ -27,7 +22,6 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     NumberCommandRequest,
     SelectCommandRequest,
     SubscribeHomeassistantServicesRequest,
-    SubscribeHomeAssistantStateResponse,
     SubscribeHomeAssistantStatesRequest,
     SubscribeStatesRequest,
     SwitchCommandRequest,
@@ -78,48 +72,13 @@ from .wake_word.wake_word_detection import has_active_wake_word, stored_slot_sen
 from .wake_word.wake_word_download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
-from .wakeup_ack import LIST_KIND_PROCESSING, MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
-from .wakeup_ack_tts import ANNOUNCE_ACTION, AckTtsGenerator
+from .wakeup_ack import KIND_FOR_MOMENT, MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
 
 _LOGGER = logging.getLogger(__name__)
 
 # Error code Home Assistant sends to the satellites that lost a wake word to another one
 # (homeassistant/components/assist_pipeline, DuplicateWakeUpDetectedError).
 _STOP_WORD_OWNER = "speech"
-
-# Call ids of live wake word acknowledgements, in their own range like the generation ones
-_LIVE_ACK_FIRST_CALL_ID = 2 << 30
-# The phrase Home Assistant speaks for a live acknowledgement has to arrive within this time
-_LIVE_ACK_TIMEOUT_SECONDS = 10.0
-# Plays a phrase through the media player; unlike the announce action it leaves a running pipeline alone
-_PLAY_MEDIA_ACTION = "media_player.play_media"
-
-
-def _tts_media_id(tts_entity_id: str, text: str, language: Optional[str], options: Dict[str, Any]) -> str:
-    """
-    The media source URL Home Assistant speaks through a media player, with the voice in it
-    (the same URL the tts.speak action builds internally).
-    :param tts_entity_id: Entity id of the TTS engine that speaks.
-    :param text: The text to speak.
-    :param language: Language to speak in, if any.
-    :param options: TTS options of the engine, for example ``{"voice": "..."}``.
-    """
-    params: Dict[str, str] = {"message": text}
-    if language:
-        params["language"] = language
-    params["tts_options"] = json.dumps(options, separators=(",", ":"))
-    return f"media-source://tts/{tts_entity_id}?{urlencode(params)}"
-
-
-class _LiveAck(NamedTuple):
-    """A wake word acknowledgement Home Assistant is asked to speak right now (audio_source: live)."""
-
-    phrase: str
-    done_callback: Optional[Callable[[], None]]
-    fallback: Optional[str]
-    call_id: int
-    timer: "threading.Timer"
-    wanted: Callable[[], bool]
 
 
 _DUPLICATE_WAKE_UP_CODE = "duplicate_wake_up_detected"
@@ -238,6 +197,31 @@ class VoiceSatelliteProtocol(APIServer):
         thinking_sound_switch.update_get_thinking_sound_enabled(lambda: self.state.thinking_sound_enabled)
         thinking_sound_switch.update_set_thinking_sound_enabled(self._set_thinking_sound_enabled)
         thinking_sound_switch.sync_with_state()
+
+        # Add/update the spoken acknowledgement switch (a spoken phrase instead of the wake word chime)
+        existing_spoken_ack_switches = [entity for entity in self.state.entities if isinstance(entity, ThinkingSoundEntity) and entity.object_id == "spoken_ack"]
+        spoken_ack_switch = self.state.spoken_ack_entity
+        if spoken_ack_switch is None:
+            spoken_ack_switch = ThinkingSoundEntity(
+                server=self,
+                key=len(state.entities),
+                name="Spoken Acknowledgement",
+                object_id="spoken_ack",
+                get_thinking_sound_enabled=lambda: self.state.spoken_ack_enabled,
+                set_thinking_sound_enabled=self._set_spoken_ack_enabled,
+            )
+            self.state.entities.append(spoken_ack_switch)
+            self.state.spoken_ack_entity = spoken_ack_switch
+        elif spoken_ack_switch not in self.state.entities:
+            self.state.entities.append(spoken_ack_switch)
+        for extra_spoken_ack in existing_spoken_ack_switches[1:]:
+            self.state.entities.remove(extra_spoken_ack)
+
+        self.state.spoken_ack_enabled = bool(getattr(self.state.preferences, "spoken_ack", 0))
+        spoken_ack_switch.server = self
+        spoken_ack_switch.update_get_thinking_sound_enabled(lambda: self.state.spoken_ack_enabled)
+        spoken_ack_switch.update_set_thinking_sound_enabled(self._set_spoken_ack_enabled)
+        spoken_ack_switch.sync_with_state()
 
         # Add/update Wake Word 1 sensitivity number entity
         sensitivity_1_entity = self.state.sensitivity_1_number_entity
@@ -419,13 +403,6 @@ class VoiceSatelliteProtocol(APIServer):
         self._external_wake_words: Dict[str, VoiceAssistantExternalWakeWord] = {}
         # Set when LVA closes the connection itself to make Home Assistant read the wake word list again; music keeps playing then.
         self._keep_music_on_disconnect = False
-        # Generation of the spoken wake word acknowledgement audio, see wakeup_ack_tts.py. None until actions are accepted.
-        self._ack_tts: Optional[AckTtsGenerator] = None
-        # Live wake word acknowledgement being waited on (audio_source: live)
-        self._live_ack: Optional[_LiveAck] = None
-        self._live_ack_call_id = _LIVE_ACK_FIRST_CALL_ID
-        # Processing phrase being spoken over tts.speak (processing_source: speak); 0 when none
-        self._processing_speak_call_id = 0
         self._disconnect_event = asyncio.Event()
         self._time_requests: Optional[asyncio.Task] = None
 
@@ -592,6 +569,13 @@ class VoiceSatelliteProtocol(APIServer):
             pass
         self.state.preferences.save(self.state.preferences_path)
 
+    def _set_spoken_ack_enabled(self, new_state: bool) -> None:
+        """Turn the spoken wake word acknowledgement on or off; off keeps the chime."""
+        self.state.spoken_ack_enabled = bool(new_state)
+        self.state.preferences.spoken_ack = 1 if self.state.spoken_ack_enabled else 0
+        _LOGGER.debug("Spoken wake word acknowledgement %s", "enabled" if self.state.spoken_ack_enabled else "disabled")
+        self.state.preferences.save(self.state.preferences_path)
+
     def _set_button_controls_locked(self, new_state: bool) -> None:
         self.state.button_controls_locked = bool(new_state)
         self.state.preferences.button_controls_locked = 1 if self.state.button_controls_locked else 0
@@ -678,17 +662,14 @@ class VoiceSatelliteProtocol(APIServer):
             self._emit(LVAEvent.THINKING)
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
-                # Never a live phrase through assist_satellite.announce: asking Home Assistant
-                # for one during the run would cancel it. "speak" synthesises over tts.speak,
-                # which plays through the media player and leaves the run alone.
-                spoken = self._request_spoken_processing()
-                processing = None if spoken else self._ack_sound(MOMENT_PROCESSING) or getattr(self.state, "processing_sound", None)
+                processing = getattr(self.state, "processing_sound", None)
+                spoken = self._spoken_ack(MOMENT_PROCESSING, None, processing)
                 if spoken or processing:
                     _LOGGER.debug("Playing processing sound: %s", processing or "spoken")
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    if not spoken and processing is not None:
+                    if not spoken and processing:
                         self.state.tts_player.play(processing)
 
         elif event_type in (
@@ -770,30 +751,23 @@ class VoiceSatelliteProtocol(APIServer):
             self.handle_voice_event(VoiceAssistantEventType(msg.event_type), data)
 
         elif isinstance(msg, VoiceAssistantAnnounceRequest):
-            if self._ack_tts is not None and self._ack_tts.handle_announce_request(msg):
-                # One of the wake word acknowledgement phrases is being generated, see wakeup_ack_tts.py
-                yield VoiceAssistantAnnounceFinished()
-            elif self._take_live_ack(msg):
-                # The live wake word acknowledgement plays like the chime it replaces
-                yield VoiceAssistantAnnounceFinished()
-            else:
-                _LOGGER.debug("Announcing: %s", msg.text)
+            _LOGGER.debug("Announcing: %s", msg.text)
 
-                assert self.state.media_player_entity is not None
+            assert self.state.media_player_entity is not None
 
-                urls = []
-                if msg.preannounce_media_id:
-                    urls.append(msg.preannounce_media_id)
-                urls.append(msg.media_id)
+            urls = []
+            if msg.preannounce_media_id:
+                urls.append(msg.preannounce_media_id)
+            urls.append(msg.media_id)
 
-                self.state.stop_word_requests.request(_STOP_WORD_OWNER, self.stop_listening)
-                self._continue_conversation = msg.start_conversation
-                self._wake_word_phrase = ""
+            self.state.stop_word_requests.request(_STOP_WORD_OWNER, self.stop_listening)
+            self._continue_conversation = msg.start_conversation
+            self._wake_word_phrase = ""
 
-                self._announce_ducking = True
-                self.duck(owner="announce")
-                self._emit(LVAEvent.TTS_SPEAKING)
-                self.state.tts_player.play(urls, done_callback=self._tts_finished)
+            self._announce_ducking = True
+            self.duck(owner="announce")
+            self._emit(LVAEvent.TTS_SPEAKING)
+            self.state.tts_player.play(urls, done_callback=self._tts_finished)
 
         elif isinstance(msg, VoiceAssistantTimerEventResponse):
             self.handle_timer_event(VoiceAssistantTimerEventType(msg.event_type), msg)
@@ -801,23 +775,15 @@ class VoiceSatelliteProtocol(APIServer):
         elif isinstance(msg, SubscribeHomeassistantServicesRequest):
             # Home Assistant accepts actions from now on, so the timer list it kept while LVA was away can be read
             self._request_timer_list()
-            self._start_ack_tts_generation()
 
         elif isinstance(msg, HomeassistantActionResponse):
             timers = self.state.timer_sync.handle_response(msg.call_id, msg.success, msg.error_message, msg.response_data, self.state.timer_alarm.now())
             if timers is not None:
                 self.state.timer_alarm.merge(timers)
-            if self._ack_tts is not None:
-                self._ack_tts.handle_action_response(msg)
-            self._handle_live_ack_response(msg)
-            self._handle_processing_speak_response(msg)
 
         elif isinstance(msg, GetTimeResponse):
             self.state.home_assistant_time_offset = clock_offset(msg.epoch_seconds, time.time())
             check_clock_offset(self.state.home_assistant_time_offset)
-
-        elif isinstance(msg, HomeAssistantStateResponse):
-            self._handle_home_assistant_state(msg)
 
         elif isinstance(msg, DeviceInfoRequest):
             _LOGGER.debug("Device info request")
@@ -847,11 +813,6 @@ class VoiceSatelliteProtocol(APIServer):
         ):
             for entity in self.state.entities:
                 yield from entity.handle_message(msg)
-
-            # Follow the language entity of the wake word acknowledgements (wakeup_ack.py).
-            # Home Assistant answers with the current state right away and with every change.
-            if isinstance(msg, SubscribeHomeAssistantStatesRequest) and self.state.wakeup_ack is not None and self.state.wakeup_ack.config.language_entity:
-                yield SubscribeHomeAssistantStateResponse(entity_id=self.state.wakeup_ack.config.language_entity, attribute="", once=False)
 
             # Emit peripheral event when background music starts playing.
             # Announcements (TTS) are explicitly excluded — those are covered
@@ -954,10 +915,10 @@ class VoiceSatelliteProtocol(APIServer):
         def done() -> None:
             self._on_wakeup_sound_finished(wake_word_phrase)
 
-        if self._request_live_ack(MOMENT_WAKEUP, detection, done, self.state.wakeup_sound):
+        if self._spoken_ack(MOMENT_WAKEUP, done, self.state.wakeup_sound):
             return
 
-        wakeup_sound = self._wakeup_ack_sound(detection)
+        wakeup_sound = self.state.wakeup_sound
         if self.state.listen_during_wake_sound:
             _LOGGER.debug("Starting audio streaming immediately (listen_during_wake_sound enabled)")
             self.state.tts_player.play(wakeup_sound)
@@ -975,228 +936,66 @@ class VoiceSatelliteProtocol(APIServer):
             return None
         return {"wake_word_id": detection.wake_word_id, "slot": detection.slot, "score": detection.score}
 
-    def _wakeup_ack_sound(self, detection: Optional[DetectionResult]) -> str:
+    def _spoken_ack(self, moment: str, done_callback: Optional[Callable[[], None]], fallback: Optional[str]) -> bool:
         """
-        Spoken acknowledgement for a wake word detection, or the wakeup chime.
-        :param detection: Detection result, giving the trained languages of the wake word.
-        """
-        return self._ack_sound(MOMENT_WAKEUP, detection) or self.state.wakeup_sound
-
-    def _ack_sound(self, moment: str, detection: Optional[DetectionResult] = None) -> Optional[str]:
-        """
-        Spoken acknowledgement of a moment, see wakeup_ack.py. Reloads the configuration
-        when its file changed and then generates the audio of any new phrase.
+        Play a spoken acknowledgement for a moment: a phrase of the selected assistant's
+        language, in its voice, synthesised by Home Assistant (see ha_gateway.py). Nothing
+        is heard until the phrase is ready; when it cannot be spoken, the fallback sound
+        plays instead so the conversation is never blocked. The phrase is picked and
+        fetched in its own thread.
         :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
-        :param detection: Detection result, giving the trained languages of the wake word.
-        """
-        ack = self.state.wakeup_ack
-        if ack is None:
-            return None
-
-        if ack.check_reload():
-            _LOGGER.info("The wake word acknowledgement configuration changed, generating the audio of new phrases")
-            self._stop_ack_tts_generation()
-            self._start_ack_tts_generation()
-
-        return ack.sound_for(moment, self._detected_languages(detection))
-
-    def _detected_languages(self, detection: Optional[DetectionResult]) -> List[str]:
-        """
-        The languages the detected wake word was trained for.
-        :param detection: Detection result, if any.
-        """
-        if detection is None:
-            return []
-        wake_word = self.state.available_wake_words.get(detection.wake_word_id)
-        return list(wake_word.trained_languages) if wake_word is not None else []
-
-    def _request_live_ack(self, moment: str, detection: Optional[DetectionResult], done_callback: Optional[Callable[[], None]], fallback: Optional[str]) -> bool:
-        """
-        Ask Home Assistant to speak a random acknowledgement phrase right now
-        (``audio_source: live``), see wakeup_ack.py. The phrase plays when its
-        announcement arrives; until then nothing is heard, and on a failure the
-        fallback sound plays so the conversation is never blocked.
-        :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
-        :param detection: Detection result, giving the trained languages of the wake word.
         :param done_callback: Called when the phrase or the fallback has finished playing, if any.
-        :param fallback: The sound to play instead when Home Assistant does not speak, if any.
-        :return: True when Home Assistant was asked and the caller should not play a sound itself.
+        :param fallback: The sound to play instead, if any.
+        :return: True when the acknowledgement is on its way and the caller should not play a sound itself.
         """
-        ack = self.state.wakeup_ack
-        if ack is None or ack.config.audio_source != "live":
+        store = self.state.phrase_store
+        gateway = self.state.ha_gateway
+        if not self.state.spoken_ack_enabled or store is None or gateway is None or not gateway.available():
             return False
 
-        if ack.check_reload():
-            _LOGGER.info("The wake word acknowledgement configuration changed")
-
-        picked = ack.live_phrase(moment, self._detected_languages(detection))
-        if picked is None:
-            return False
-
-        _language, phrase = picked
-        self._live_ack_call_id += 1
-        call_id = self._live_ack_call_id
-        timer = threading.Timer(_LIVE_ACK_TIMEOUT_SECONDS, self._on_live_ack_timeout, args=(call_id,))
-        timer.daemon = True
-        # The phrase is only played while the moment that asked for it is still waiting for it
         guards = {
             MOMENT_WAKEUP: lambda: self._pipeline_active and not self._is_streaming_audio,
             MOMENT_CONTINUED_CONVERSATION: lambda: self._pipeline_active,
             MOMENT_PROCESSING: lambda: self._intent_started and not self._tts_played,
         }
-        self._live_ack = _LiveAck(phrase=phrase, done_callback=done_callback, fallback=fallback, call_id=call_id, timer=timer, wanted=guards.get(moment, lambda: True))
-        timer.start()
-
-        _LOGGER.debug("Asking Home Assistant to speak %r (call %d)", phrase, call_id)
-        self.send_messages(
-            [
-                HomeassistantActionRequest(
-                    service=ANNOUNCE_ACTION,
-                    wants_response=False,
-                    call_id=call_id,
-                    data=[
-                        HomeassistantServiceMap(key="entity_id", value=ack.config.entity_id or ""),
-                        HomeassistantServiceMap(key="message", value=phrase),
-                    ],
-                )
-            ]
-        )
+        threading.Thread(
+            target=self._deliver_spoken_ack,
+            args=(moment, done_callback, fallback, guards.get(moment, lambda: True)),
+            daemon=True,
+            name="spoken-ack",
+        ).start()
         return True
 
-    def _take_live_ack(self, msg: VoiceAssistantAnnounceRequest) -> bool:
+    def _deliver_spoken_ack(self, moment: str, done_callback: Optional[Callable[[], None]], fallback: Optional[str], wanted: Callable[[], bool]) -> None:
         """
-        Play the announcement of a live wake word acknowledgement like the chime it replaces.
-        :param msg: The announcement Home Assistant sent.
-        :return: True when it was the acknowledgement being waited on.
+        Speak the acknowledgement, or play the fallback sound. Runs in its own thread;
+        a phrase whose moment is over is dropped, never played.
         """
-        if self._live_ack is None or msg.text != self._live_ack.phrase:
-            return False
+        store = self.state.phrase_store
+        gateway = self.state.ha_gateway
+        phrase: Optional[str] = None
+        url: Optional[str] = None
+        try:
+            info = gateway.assistant_info() if gateway is not None else None
+            if store is not None and gateway is not None:
+                phrase = store.pick(KIND_FOR_MOMENT[moment], info.language if info is not None else "")
+                if phrase is not None:
+                    url = gateway.tts_url(phrase)
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.exception("Speaking the wake word acknowledgement failed")
 
-        pending = self._live_ack
-        self._live_ack = None
-        pending.timer.cancel()
-        if not pending.wanted():
-            # The moment that asked for it is over: playing now would interrupt the sound that
-            # finishes that moment and drop its callback (for example the pipeline ended sound)
-            _LOGGER.debug("The live wake word acknowledgement %r arrived after its moment, dropping it", pending.phrase)
-            return True
-
-        _LOGGER.debug("Playing the live wake word acknowledgement %r", pending.phrase)
-        self.state.tts_player.play(msg.media_id, done_callback=pending.done_callback)
-        return True
-
-    def _on_live_ack_timeout(self, call_id: int) -> None:
-        """
-        Fall back to the chime when the live acknowledgement does not arrive. Runs in its own thread.
-        :param call_id: Id of the request that got no announcement.
-        """
-        if self._live_ack is None or self._live_ack.call_id != call_id:
-            return
-        self._live_ack_failed(f"no announcement within {_LIVE_ACK_TIMEOUT_SECONDS:.0f} s")
-
-    def _handle_live_ack_response(self, msg: HomeassistantActionResponse) -> None:
-        """
-        Fall back to the chime when Home Assistant cannot speak the live acknowledgement.
-        :param msg: The answer Home Assistant sent.
-        """
-        if self._live_ack is None or msg.call_id != self._live_ack.call_id or msg.success:
-            return
-        self._live_ack_failed(msg.error_message or "no reason given")
-
-    def _live_ack_failed(self, reason: str) -> None:
-        """
-        Play the fallback sound of a live acknowledgement that Home Assistant did not speak.
-        :param reason: Why the phrase is not spoken, for the log.
-        """
-        pending = self._live_ack
-        if pending is None:
-            return
-        self._live_ack = None
-        pending.timer.cancel()
-        _LOGGER.warning("Home Assistant did not speak the wake word acknowledgement %r (%s), keeping its sound", pending.phrase, reason)
-        if pending.fallback is not None:
-            self.state.tts_player.play(pending.fallback, done_callback=pending.done_callback)
-        elif pending.done_callback is not None:
-            pending.done_callback()
-
-    def _request_spoken_processing(self) -> bool:
-        """
-        Ask Home Assistant to speak a random processing phrase now (``processing_source: speak``):
-        the media player plays a media-source TTS URL, the same call ``tts.speak`` makes
-        internally, with the configured voice in it. Unlike the announce action this leaves
-        the running conversation alone.
-        :return: True when Home Assistant was asked and the caller should not play a sound itself.
-        """
-        ack = self.state.wakeup_ack
-        if ack is None or ack.config.processing_source != "speak":
-            return False
-
-        if not ack.config.tts_entity_id or not ack.config.media_player_entity_id:
-            _LOGGER.info("The processing phrase cannot be spoken: tts_entity_id and media_player_entity_id are needed in the configuration")
-            return False
-
-        if ack.check_reload():
-            _LOGGER.info("The wake word acknowledgement configuration changed")
-
-        picked = ack.live_phrase(MOMENT_PROCESSING, [])
-        if picked is None:
-            return False
-
-        _language, phrase = picked
-        self._live_ack_call_id += 1
-        self._processing_speak_call_id = self._live_ack_call_id
-        _LOGGER.debug("Asking Home Assistant to speak the processing phrase %r (call %d)", phrase, self._processing_speak_call_id)
-        self.send_messages(
-            [
-                HomeassistantActionRequest(
-                    service=_PLAY_MEDIA_ACTION,
-                    wants_response=False,
-                    call_id=self._processing_speak_call_id,
-                    data=[
-                        HomeassistantServiceMap(key="entity_id", value=ack.config.media_player_entity_id),
-                        HomeassistantServiceMap(key="media_content_id", value=_tts_media_id(ack.config.tts_entity_id, phrase, ack.config.tts_language, ack.config.tts_options)),
-                        HomeassistantServiceMap(key="media_content_type", value="music"),
-                        # The announcement treatment of the media player; a string, and "true" is what it wants
-                        HomeassistantServiceMap(key="announce", value="true"),
-                    ],
-                )
-            ]
-        )
-        return True
-
-    def _handle_processing_speak_response(self, msg: HomeassistantActionResponse) -> None:
-        """
-        Fall back to the chime when Home Assistant cannot speak the processing phrase.
-        :param msg: The answer Home Assistant sent.
-        """
-        if self._processing_speak_call_id == 0 or msg.call_id != self._processing_speak_call_id:
-            return
-        self._processing_speak_call_id = 0
-        if msg.success:
+        if not wanted():
+            _LOGGER.debug("The wake word acknowledgement for %s arrived after its moment, dropping it", moment)
             return
 
-        # The phrase plays through the media player when the synthesis succeeds; a failure
-        # falls back to the chime, but only while the moment that asked for it is still there
-        if self._intent_started and not self._tts_played:
-            _LOGGER.warning("Home Assistant cannot speak the processing phrase (%s), playing the chime", msg.error_message or "no reason given")
-            fallback = getattr(self.state, "processing_sound", None)
-            if fallback:
-                self.state.tts_player.play(fallback)
-
-    def _handle_home_assistant_state(self, msg: HomeAssistantStateResponse) -> None:
-        """
-        Follow the language entity of the wake word acknowledgements, see wakeup_ack.py.
-        :param msg: State update Home Assistant pushed for a subscribed entity.
-        """
-        ack = self.state.wakeup_ack
-        if ack is None or msg.entity_id != ack.config.language_entity:
-            return
-
-        # Home Assistant reports "None" when the entity was removed
-        language = None if msg.state in ("", "None", "unknown", "unavailable") else msg.state
-        if language != ack.entity_language:
-            ack.entity_language = language
-            _LOGGER.debug("Wake word acknowledgement language is now %s", language)
+        if url is not None:
+            _LOGGER.debug("Speaking the wake word acknowledgement %r for %s", phrase, moment)
+            self.state.tts_player.play(url, done_callback=done_callback)
+        elif fallback:
+            _LOGGER.debug("Keeping the sound of %s: there is no spoken acknowledgement", moment)
+            self.state.tts_player.play(fallback, done_callback=done_callback)
+        elif done_callback is not None:
+            done_callback()
 
     def _start_audio_streaming(self, wake_word_phrase: str) -> None:
         """Start streaming audio during wake sound detection."""
@@ -1306,12 +1105,10 @@ class VoiceSatelliteProtocol(APIServer):
                     return
 
                 fallback = self.state.continue_conversation_sound if (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound) else None
-                if self._request_live_ack(MOMENT_CONTINUED_CONVERSATION, None, self._on_continued_conversation_sound_finished, fallback):
+                if self._spoken_ack(MOMENT_CONTINUED_CONVERSATION, self._on_continued_conversation_sound_finished, fallback):
                     return
 
-                sound = self._ack_sound(MOMENT_CONTINUED_CONVERSATION)
-                if sound is None and self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound:
-                    sound = self.state.continue_conversation_sound
+                sound = fallback
 
                 if not sound:
                     self._send_continued_conversation_request()
@@ -1416,7 +1213,6 @@ class VoiceSatelliteProtocol(APIServer):
             self.state.connections.remove(self)
         self.state.client_disconnected.set()
         _LOGGER.debug("Client %s disconnected (%s), %d connection(s) left", self._peer, exc if exc is not None else "closed", len(self.state.connections))
-        self._stop_ack_tts_generation()
 
         # Only tear down shared playback/state when the LAST client disconnects.
         # Otherwise a secondary client (a diagnostic tool, a second dashboard, or
@@ -1511,35 +1307,6 @@ class VoiceSatelliteProtocol(APIServer):
         self.send_messages([TimerSync.get_timers_request(call_id)])
         if self._loop is not None:
             self._loop.call_later(GET_TIMERS_TIMEOUT_SECONDS, self.state.timer_sync.give_up, call_id)
-
-    def _start_ack_tts_generation(self) -> None:
-        """Generate the audio of the wake word acknowledgement phrases, see wakeup_ack_tts.py."""
-        ack = self.state.wakeup_ack
-        if ack is None or self._ack_tts is not None:
-            return
-
-        if ack.config.audio_source == "live":
-            # A live phrase is spoken through assist_satellite.announce, and Home Assistant
-            # cancels a running pipeline when it processes one. The wake word and the continued
-            # conversation ask for one while no pipeline runs; the processing phrase speaks
-            # during one, so it is generated at startup and played from the cache instead.
-            _LOGGER.info("The wake word acknowledgements are spoken live (audio_source: live); the processing phrases are generated")
-            kinds: Optional[Collection[str]] = (LIST_KIND_PROCESSING,)
-        else:
-            kinds = None
-
-        if not ack.config.entity_id:
-            _LOGGER.info("Spoken wake word acknowledgements stay silent until entity_id is set in their configuration")
-            return
-
-        self._ack_tts = AckTtsGenerator(ack, self.send_messages, kinds=kinds)
-        self._ack_tts.start()
-
-    def _stop_ack_tts_generation(self) -> None:
-        """Abandon the generation of the acknowledgement audio, if any; this connection is gone."""
-        if self._ack_tts is not None:
-            self._ack_tts.stop()
-            self._ack_tts = None
 
     # ------------------------------------------------------------------
     # Active wake words

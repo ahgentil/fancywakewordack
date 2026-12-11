@@ -31,10 +31,11 @@ if TYPE_CHECKING:
         WakeWord1SensitivityNumberEntity,
         WakeWord2SensitivityNumberEntity,
     )
+    from .ha_gateway import HaGateway
     from .mpv_player import MpvMediaPlayer
     from .satellite import VoiceSatelliteProtocol
     from .sendspin.player import SendspinPlayer
-    from .wakeup_ack import WakeupAck
+    from .wakeup_ack import PhraseStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class Preferences:
     active_wake_words: List[Union[WakeWordSelection, str, None]] = field(default_factory=list)  # a plain string is a value of an older version, see migrations.py
     volume: Optional[float] = None
     thinking_sound: int = 0  # 0 = disabled, 1 = enabled
+    spoken_ack: int = 0  # 0 = the wake word chime (default), 1 = a spoken acknowledgement
     button_controls_locked: int = 0  # 0 = buttons enabled (default), 1 = buttons locked
     muted: int = 0  # 0 = microphone active (default), 1 = muted
     wake_word_1_sensitivity: Optional[float] = None
@@ -280,8 +282,11 @@ class ServerState:
     home_assistant_time_offset: float = 0.0
     # Requests for the timer list of Home Assistant, see TimerSync in timers.py.
     timer_sync: TimerSync = field(default_factory=TimerSync)
-    # Spoken wake-word acknowledgements instead of the chime, see wakeup_ack.py. None keeps the chime.
-    wakeup_ack: "Optional[WakeupAck]" = None
+    # Spoken wake word acknowledgements instead of the chime, see wakeup_ack.py
+    phrase_store: "Optional[PhraseStore]" = None  # the phrases to speak, set by __main__
+    ha_gateway: "Optional[HaGateway]" = None
+    spoken_ack_enabled: bool = False
+    spoken_ack_entity: "Optional[ThinkingSoundEntity]" = None  # the generic switch entity, named for this feature
     listen_during_wake_sound: bool = False
     # Download of wake words chosen in Home Assistant, see wake_word/wake_word_download.py. A newer selection cancels it, also from a new connection.
     wake_word_download: "Optional[asyncio.Task]" = None
