@@ -5,7 +5,7 @@ This repository is a fork of the [Linux Voice Assistant](https://github.com/OHF-
 The add-on (`assist_satellite_ack/`) is based on the upstream [Assist Satellite add-on](https://github.com/OHF-Voice/apps/tree/main/assist_satellite) (Apache-2.0), with these differences:
 
 - **The image builds Linux Voice Assistant from this repository** (the tag in `LVA_VERSION`, see the `Dockerfile`), so every version of the fork runs as it is tagged.
-- **Spoken wake word acknowledgements** (`wakeup_ack_config`, `wakeup_ack_cache_dir`), with example phrase lists seeded to `/share/assist_satellite/wakeup_ack.json` on first start.
+- **Spoken wake word acknowledgements** — a switch on the device: the wake word is answered with a spoken phrase, in the language and voice of the assistant selected on the device. Optional phrase file (`wakeup_ack.json`), see [../docs/configuration.md](../docs/configuration.md#wake-word-acknowledgement-phrases).
 - **Wake words** live under `/share/assist_satellite/wakewords` (downloads and custom models survive an add-on update); the models of the image are read-only.
 - The `listen_during_wake_sound` option of upstream is read correctly (upstream checks a wrong key and the option never took effect).
 - The deprecated `--wake-word-dir` / `--download-dir` parameters of upstream are replaced by `--wake-word-root-dir`.
@@ -22,7 +22,7 @@ The add-on store builds the image from the repository, so the fork has to be rea
 git push -u myorigin main --tags
 ```
 
-The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.9.2` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
+The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.9.3` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
 
 ### 2. Add the repository in Home Assistant
 
@@ -38,40 +38,24 @@ Install the add-on, set the audio devices if needed, and start it. On a Pi 5 wit
 
 The add-on announces itself; Home Assistant offers to set the device up. Choose your voice assistant pipeline for it (its **TTS voice speaks the acknowledgements**) and the wake word (`wake_word`, `okay_nabu` by default).
 
-### 5. Allow device actions
+### 5. Turn on the spoken acknowledgement
 
-*Settings → Devices & services → ESPHome → the satellite device → ⋮ → Allow the device to perform Home Assistant actions*. The audio of the phrases is generated over this channel (like the timer list). Without it the chime is kept.
+On the device page, flip the **Spoken Acknowledgement** switch (it is off by default, next to *Thinking Sound*). From then on the wake word is answered with a spoken phrase instead of the chime — in the language and voice of the assistant selected on the device, which the satellite entities *Assistant*, *TTS Language* and *TTS Voice* show.
 
-### 6. The phrase lists
+### 6. Your own phrases (optional)
 
-On first start the add-on writes `/share/assist_satellite/wakeup_ack.json` with example lists (Portuguese and English). Edit it with the Samba share or the File editor add-on. It is read again whenever it changes; new phrases are generated in the background.
-
-### 7. The language (optional but recommended)
-
-The phrase language is taken from the state of the entity named in `language_entity`. A template sensor that follows the language of the selected assistant (the *Pipeline* select of the device, entity id shown on its page):
-
-```yaml
-template:
-  - sensor:
-      name: Assist language
-      unique_id: assist_language
-      state: >
-        {% set p = states('select.<device>_pipeline') | lower %}
-        {% if 'portug' in p or 'portugu' in p %}pt{% else %}en{% endif %}
-```
-
-Put `sensor.assist_language` into `language_entity`. Without it the pinned `language` is used, and without that the languages the detected wake word was trained for.
+LVA speaks built-in Portuguese and English phrases. To say something else, edit `/share/assist_satellite/wakeup_ack.json` (Samba share or the File editor add-on) — the shape is in [../docs/configuration.md](../docs/configuration.md#wake-word-acknowledgement-phrases). It is read again whenever it changes.
 
 ## Checking it
 
 - The add-on log shows `Generating the spoken wake word acknowledgements with the TTS of Home Assistant (N phrase(s))` and `All wake word acknowledgement audio is generated`.
-- `/share/assist_satellite/wakeup_ack_cache` fills with `.mp3` files.
+- The *Assistant*, *TTS Language* and *TTS Voice* entities of the device show the assistant in use.
 - The next wake word speaks a phrase instead of the chime.
 
 ## Updating the fork
 
 ```sh
-git tag v0.9.3 && git push --tags
+git tag v0.9.4 && git push --tags
 ```
 
 Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit, push the branch and *Check for updates* in the add-on store. Settings, phrases, generated audio and downloaded wake words all live in `/share/assist_satellite` and survive.
@@ -82,9 +66,6 @@ Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit
 | --- | --- |
 | The add-on does not appear in the store | The repository URL, and that the repository has `repository.json` and `assist_satellite_ack/config.yaml` at its top level. The repository must be public. |
 | The image does not build | `LVA_VERSION` / `LVA_REPOSITORY` in `assist_satellite_ack/Dockerfile`: the tag has to exist in that repository (`git tag` shows the tagged versions). |
-| The chime plays instead of a phrase | The audio is not generated yet or the language has no list. The log shows `Spoken wake word acknowledgements stay silent until entity_id is set` (set `entity_id` in the phrase configuration, the assist satellite entity of the device) or `Home Assistant cannot generate the spoken wake word acknowledgements` (device actions not allowed, see step 5). |
-| Phrases play in the wrong language | `language_entity` and its state (`pt`, `en`, …), or the `language` in the phrase configuration. |
-| Phrases play in the wrong voice | The **two** *Pipeline* selects of the device should both name the assistant whose voice you want — a select on *Preferred* falls back to the preferred assistant when the other wake word slot was the last active one. Also check that assistant's TTS settings (engine, voice, language). Then restart the add-on: the audio is generated at startup. |
-| No audio after changing the voice of the assistant | Restart the add-on: every phrase is regenerated once per start. |
-| Phrases sound late or you want the freshest voice | `\"audio_source\": \"live\"` in the phrase configuration: no cache, Home Assistant speaks the phrase at the moment itself (the wake word waits for the synthesis). |
-| The add-on cannot find the microphone | `audio_input_device` with the Jabra name from the log (enable `debug_logging` once), see step 3. |
+| The chime plays instead of a phrase | The **Spoken Acknowledgement** switch is off (step 5), the assistant's language has no phrase list (`wakeup_ack.json`), or the log says Home Assistant cannot be asked (`ha_gateway` lines: no token, no device for the MAC, no pipeline). |
+| Phrases play in the wrong language | The language of the **selected assistant** decides. The *TTS Language* entity shows it; switch the assistant (or its language) accordingly. |
+| Phrases play in the wrong voice | The voice of the **selected assistant** decides (the *TTS Voice* entity shows it). Check the assistant's TTS settings in *Settings → Voice assistants*; switching the assistant switches the voice. |

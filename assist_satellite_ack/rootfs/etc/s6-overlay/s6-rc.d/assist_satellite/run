@@ -104,21 +104,13 @@ mkdir -p \
 ln -sfn /usr/src/wakewords/internal "${wake_word_root}/internal"
 extra_args+=('--wake-word-root-dir' "${wake_word_root}")
 
-# Spoken wake word acknowledgements: seed the configuration with the example on first start
+# Wake word acknowledgement phrases: seed the example file on first start (the built-in
+# phrases are in use until it exists; LVA reads it next to its preferences file)
 declare wakeup_ack_config
 wakeup_ack_config="$(bashio::config 'wakeup_ack_config')"
-if [[ -n "${wakeup_ack_config}" ]]; then
-    if [[ ! -f "${wakeup_ack_config}" ]]; then
-        bashio::log.info "Seeding ${wakeup_ack_config} with the example phrase lists"
-        cp /usr/src/wakeup_ack.example.json "${wakeup_ack_config}"
-    fi
-    extra_args+=('--wakeup-ack-config' "${wakeup_ack_config}")
-fi
-
-declare wakeup_ack_cache_dir
-wakeup_ack_cache_dir="$(bashio::config 'wakeup_ack_cache_dir')"
-if [[ -n "${wakeup_ack_cache_dir}" ]]; then
-    extra_args+=('--wakeup-ack-cache-dir' "${wakeup_ack_cache_dir}")
+if [[ -n "${wakeup_ack_config}" && ! -f "${wakeup_ack_config}" ]]; then
+    bashio::log.info "Seeding ${wakeup_ack_config} with the example phrase lists"
+    cp /usr/src/wakeup_ack.example.json "${wakeup_ack_config}"
 fi
 
 exec python3 -m linux_voice_assistant \
