@@ -19,7 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # The Supervisor proxies the Home Assistant APIs for add-ons
 _SUPERVISOR_WS_URL = "ws://supervisor/core/api/websocket"
-_SUPERVISOR_HTTP_URL = "http://supervisor/core/api"
+_SUPERVISOR_HTTP_URL = "http://supervisor/core"
 _ENV_WS_URL = "HA_WS_URL"
 _ENV_HTTP_URL = "HA_HTTP_URL"
 # Injected by the Supervisor when the add-on declares homeassistant_api: true
@@ -93,7 +93,7 @@ class HaGateway:
             return None
 
         body = {
-            "engine": info.tts_engine,
+            "engine_id": info.tts_engine,
             "message": text,
             "cache": False,
             "language": info.tts_language or info.language,

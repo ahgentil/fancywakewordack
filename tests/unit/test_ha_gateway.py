@@ -92,7 +92,7 @@ class TestTtsUrl:
         method, path, body = gateway._http_json.call_args.args  # pylint: disable=protected-access
         assert method == "POST"
         assert path == "/api/tts_get_url"
-        assert body == {"engine": "tts.piper", "message": "Um segundo", "cache": False, "language": "pt-BR", "options": {"voice": "pt_BR-faber-medium"}}
+        assert body == {"engine_id": "tts.piper", "message": "Um segundo", "cache": False, "language": "pt-BR", "options": {"voice": "pt_BR-faber-medium"}}
 
     def test_no_audio_without_an_assistant(self):
         answers = default_answers()
