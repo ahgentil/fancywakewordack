@@ -76,7 +76,7 @@ class TestAssistantInfo:
         gateway.assistant_info()
 
         calls = [call.args[0] for call in gateway._ws_call.call_args_list]  # pylint: disable=protected-access
-        assert calls.count({"type": "assist_pipeline/pipeline/get", "pipeline": "pipe-pt"}) == 1
+        assert calls.count({"type": "assist_pipeline/pipeline/get", "pipeline_id": "pipe-pt"}) == 1
 
     def test_a_gateway_without_a_token_is_not_available(self, monkeypatch):
         monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
