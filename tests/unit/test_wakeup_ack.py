@@ -667,7 +667,7 @@ class TestProcessingSpeak:
     def sent_action(self, sat):
         return next(msg for call in sat.send_messages.call_args_list for msg in call.args[0] if isinstance(msg, HomeassistantActionRequest))
 
-    def test_the_processing_phrase_is_spoken_over_tts_speak(self, tmp_path):
+    def test_the_processing_phrase_is_spoken_through_the_media_player(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType
 
         sat, _ = self.make_sat(tmp_path)
@@ -676,9 +676,28 @@ class TestProcessingSpeak:
         sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
 
         action = self.sent_action(sat)
-        assert action.service == "tts.speak"
-        assert {m.key: m.value for m in action.data} == {"entity_id": "tts.piper", "media_player_entity_id": "media_player.lva", "message": "Um segundo"}
+        data = {m.key: m.value for m in action.data}
+        assert action.service == "media_player.play_media"
+        assert data["entity_id"] == "media_player.lva"
+        assert data["media_content_type"] == "music"
+        assert data["announce"] == "true"
+        assert data["media_content_id"].startswith("media-source://tts/tts.piper?message=")
         sat.state.tts_player.play.assert_not_called()
+
+    def test_the_voice_of_the_configuration_travels_along(self, tmp_path):
+        from urllib.parse import parse_qs, urlparse
+
+        from aioesphomeapi import VoiceAssistantEventType
+
+        sat, _ = self.make_sat(tmp_path, tts_language="pt-BR", tts_options={"voice": "pt_BR-faber-medium"})
+        sat.state.thinking_sound_enabled = True
+
+        sat.handle_voice_event(VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, {})
+
+        data = {m.key: m.value for m in self.sent_action(sat).data}
+        query = parse_qs(urlparse(data["media_content_id"]).query)
+        assert query["language"] == ["pt-BR"]
+        assert query["tts_options"] == ['{"voice":"pt_BR-faber-medium"}']
 
     def test_a_failure_falls_back_to_the_chime(self, tmp_path):
         from aioesphomeapi import VoiceAssistantEventType

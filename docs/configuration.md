@@ -112,6 +112,8 @@ The file is read at startup and again whenever it changes. It has these keys:
 | `processing_source` | `cache` (default): the processing phrase comes from the generated audio. `speak`: Home Assistant speaks it at the moment itself over `tts.speak` (always the current voice; needs `tts_entity_id` and `media_player_entity_id`) |
 | `tts_entity_id` | TTS entity that speaks the processing phrase with `processing_source: "speak"` (for example `tts.piper`) |
 | `media_player_entity_id` | The media player entity of this device (for example `media_player.lva-88a29eda1476`), which `processing_source: "speak"` plays through |
+| `tts_language` | Language the processing phrase is spoken in with `processing_source: "speak"` (for example `pt-BR`) |
+| `tts_options` | TTS options of the processing phrase with `processing_source: "speak"`, for example `{"voice": "pt_BR-faber-medium"}` — the voice of your assistant |
 | `mode` | Which moments speak instead of their chime: `wakeup`, `continued_conversation` and `processing`, each `true` by default |
 | `lists` | The phrases: kind (`wakeup` or `processing`) → language → list of phrases |
 

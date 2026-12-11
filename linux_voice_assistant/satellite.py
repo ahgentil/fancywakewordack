@@ -1,12 +1,14 @@
 """Voice satellite protocol."""
 
 import asyncio
+import json
 import logging
 import threading
 import time
 from collections.abc import Iterable
 from functools import partial
 from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Set, Union
+from urllib.parse import urlencode
 
 # pylint: disable=no-name-in-module
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
@@ -89,8 +91,24 @@ _STOP_WORD_OWNER = "speech"
 _LIVE_ACK_FIRST_CALL_ID = 2 << 30
 # The phrase Home Assistant speaks for a live acknowledgement has to arrive within this time
 _LIVE_ACK_TIMEOUT_SECONDS = 10.0
-# Speaks a phrase through a media player; unlike the announce action it leaves a running pipeline alone
-_SPEAK_ACTION = "tts.speak"
+# Plays a phrase through the media player; unlike the announce action it leaves a running pipeline alone
+_PLAY_MEDIA_ACTION = "media_player.play_media"
+
+
+def _tts_media_id(tts_entity_id: str, text: str, language: Optional[str], options: Dict[str, Any]) -> str:
+    """
+    The media source URL Home Assistant speaks through a media player, with the voice in it
+    (the same URL the tts.speak action builds internally).
+    :param tts_entity_id: Entity id of the TTS engine that speaks.
+    :param text: The text to speak.
+    :param language: Language to speak in, if any.
+    :param options: TTS options of the engine, for example ``{"voice": "..."}``.
+    """
+    params: Dict[str, str] = {"message": text}
+    if language:
+        params["language"] = language
+    params["tts_options"] = json.dumps(options, separators=(",", ":"))
+    return f"media-source://tts/{tts_entity_id}?{urlencode(params)}"
 
 
 class _LiveAck(NamedTuple):
@@ -1103,9 +1121,10 @@ class VoiceSatelliteProtocol(APIServer):
 
     def _request_spoken_processing(self) -> bool:
         """
-        Ask Home Assistant to speak a random processing phrase now over ``tts.speak``
-        (``processing_source: speak``). Unlike the announce action this leaves the running
-        conversation alone; the phrase plays through the media player when it is synthesised.
+        Ask Home Assistant to speak a random processing phrase now (``processing_source: speak``):
+        the media player plays a media-source TTS URL, the same call ``tts.speak`` makes
+        internally, with the configured voice in it. Unlike the announce action this leaves
+        the running conversation alone.
         :return: True when Home Assistant was asked and the caller should not play a sound itself.
         """
         ack = self.state.wakeup_ack
@@ -1130,13 +1149,15 @@ class VoiceSatelliteProtocol(APIServer):
         self.send_messages(
             [
                 HomeassistantActionRequest(
-                    service=_SPEAK_ACTION,
+                    service=_PLAY_MEDIA_ACTION,
                     wants_response=False,
                     call_id=self._processing_speak_call_id,
                     data=[
-                        HomeassistantServiceMap(key="entity_id", value=ack.config.tts_entity_id),
-                        HomeassistantServiceMap(key="media_player_entity_id", value=ack.config.media_player_entity_id),
-                        HomeassistantServiceMap(key="message", value=phrase),
+                        HomeassistantServiceMap(key="entity_id", value=ack.config.media_player_entity_id),
+                        HomeassistantServiceMap(key="media_content_id", value=_tts_media_id(ack.config.tts_entity_id, phrase, ack.config.tts_language, ack.config.tts_options)),
+                        HomeassistantServiceMap(key="media_content_type", value="music"),
+                        # The announcement treatment of the media player; a string, and "true" is what it wants
+                        HomeassistantServiceMap(key="announce", value="true"),
                     ],
                 )
             ]

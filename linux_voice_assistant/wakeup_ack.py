@@ -79,6 +79,8 @@ class AckConfig:
     processing_source: str = "cache"  # "cache" (generated at startup) or "speak" (tts.speak at the moment itself)
     tts_entity_id: Optional[str] = None  # TTS entity to speak the processing phrase with (processing_source: speak)
     media_player_entity_id: Optional[str] = None  # this device's media player entity (processing_source: speak)
+    tts_language: Optional[str] = None  # language to speak the processing phrase in (processing_source: speak)
+    tts_options: Dict[str, Any] = field(default_factory=dict)  # TTS options of the processing phrase, for example {"voice": "..."}
     mode: Dict[str, bool] = field(default_factory=lambda: {moment: True for moment in MOMENTS})
     lists: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)  # phrase list kind -> language -> phrases
 
@@ -88,7 +90,20 @@ class AckConfig:
         Build the configuration from the parsed JSON file, ignoring keys this version does not know.
         :param data: Parsed content of the configuration file.
         """
-        known_keys = {"enabled", "language", "language_entity", "entity_id", "audio_source", "processing_source", "tts_entity_id", "media_player_entity_id", "mode", "lists"}
+        known_keys = {
+            "enabled",
+            "language",
+            "language_entity",
+            "entity_id",
+            "audio_source",
+            "processing_source",
+            "tts_entity_id",
+            "media_player_entity_id",
+            "tts_language",
+            "tts_options",
+            "mode",
+            "lists",
+        }
         unknown_keys = sorted(set(data) - known_keys)
         if unknown_keys:
             _LOGGER.warning("Ignoring unknown wakeup acknowledgement settings: %s", ", ".join(unknown_keys))
@@ -107,6 +122,12 @@ class AckConfig:
             config.processing_source = "cache"
         config.tts_entity_id = _optional_string(data.get("tts_entity_id"), "tts_entity_id")
         config.media_player_entity_id = _optional_string(data.get("media_player_entity_id"), "media_player_entity_id")
+        config.tts_language = _optional_string(data.get("tts_language"), "tts_language")
+        options = data.get("tts_options")
+        if isinstance(options, dict):
+            config.tts_options = dict(options)
+        elif options is not None:
+            _LOGGER.warning("tts_options in the wakeup acknowledgement configuration must be a JSON object, ignoring it")
         config.mode = _modes(data.get("mode"))
         config.lists = _lists(data.get("lists"))
         return config
