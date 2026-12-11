@@ -22,7 +22,7 @@ The add-on store builds the image from the repository, so the fork has to be rea
 git push -u myorigin main --tags
 ```
 
-The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.9.5` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
+The tags matter: the add-on builds the version in `LVA_VERSION` of its `Dockerfile`, so the tag it names has to exist — `v0.9.6` is tagged in this repository. A later pull request to the original Linux Voice Assistant does not need this repository to be a GitHub fork of it; any public repository can send one.
 
 ### 2. Add the repository in Home Assistant
 
@@ -55,7 +55,7 @@ LVA speaks built-in Portuguese and English phrases. To say something else, edit 
 ## Updating the fork
 
 ```sh
-git tag v0.9.6 && git push --tags
+git tag v0.9.7 && git push --tags
 ```
 
 Then raise `LVA_VERSION` in `assist_satellite_ack/Dockerfile` to `0.7.1`, commit, push the branch and *Check for updates* in the add-on store. Settings, phrases, generated audio and downloaded wake words all live in `/share/assist_satellite` and survive.

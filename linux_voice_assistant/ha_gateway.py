@@ -127,7 +127,7 @@ class HaGateway:
                 _LOGGER.warning("The pipeline selection %s is %r", pipeline_entity_id, selected_name)
                 return None
 
-            listing = self._ws_object({"type": "assist_pipeline/pipeline/listing"})
+            listing = self._ws_object({"type": "assist_pipeline/pipeline/list"})
             pipelines = listing.get("pipelines")
             if not isinstance(pipelines, list):
                 _LOGGER.warning("Home Assistant did not list its voice assistant pipelines: %s", listing)
@@ -141,7 +141,7 @@ class HaGateway:
                 _LOGGER.warning("The selected voice assistant %r has no pipeline in Home Assistant", selected_name)
                 return None
 
-            config = self._ws_object({"type": "assist_pipeline/pipeline/get", "pipeline_id": pipeline_id})
+            config = self._ws_object({"type": "assist_pipeline/pipeline/get", "pipeline": pipeline_id})
             engine = config.get("tts_engine")
             if not engine:
                 _LOGGER.warning("Home Assistant did not describe the voice assistant %r: %s", selected_name, config)
