@@ -65,7 +65,15 @@ class MpvMediaPlayer:
             if self._player.state() != PlayerState.IDLE:
                 self._log.debug("Stopping active playback before starting new media")
                 self._player.stop(for_replacement=True)
+            # A replaced sound counts as stopped: its callback runs the flow it carries
+            # (for example the cleanup of a sound that plays while a voice pipeline ends)
+            callback = self._done_callback
             self._done_callback = None
+            self._log.debug("Invoking done_callback of the replaced playback")
+            try:
+                callback()
+            except Exception as e:
+                self._log.exception("Error in done_callback: %s", e)
 
         self._log.info("Playing %d URL(s): %s", len(urls), urls[0])
         self._release_pause_by_duck()

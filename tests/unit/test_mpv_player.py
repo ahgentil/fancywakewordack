@@ -118,6 +118,18 @@ class TestPlay:
         player.play("http://example.com/new.mp3")
         player._mock.stop.assert_called_once()
 
+    def test_replaced_playback_invokes_the_previous_done_callback(self):
+        from linux_voice_assistant.player.state import PlayerState
+
+        player = make_player()
+        previous = MagicMock()
+        player._done_callback = previous  # simulate active playback
+        player._mock.state.return_value = PlayerState.PLAYING
+
+        player.play("http://example.com/new.mp3")
+
+        previous.assert_called_once()
+
     def test_play_while_idle_does_not_stop(self):
         from linux_voice_assistant.player.state import PlayerState
 

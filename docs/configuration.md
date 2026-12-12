@@ -91,6 +91,30 @@ usage: __main__.py [-h] [--name NAME] [--audio-input-device AUDIO_INPUT_DEVICE] 
 </details>
 
 <details>
+<summary><b>Wake word acknowledgement phrases</b></summary>
+
+With the **Spoken Acknowledgement** switch of the device (off by default), LVA speaks a phrase instead of the chime after the wake word, of the continued conversation and while it thinks — in the language and voice of the assistant selected on the device. There is nothing to configure for that; see [behavior.md](behavior.md#spoken-acknowledgements) for what happens when.
+
+The phrases ship with LVA. To say something else, put a `wakeup_ack.json` file next to the preferences file (the add-on: `/share/assist_satellite/wakeup_ack.json`) with the phrases per language and moment — a language or moment that is not in the file keeps the built-in phrases:
+
+```json
+{
+  "pt": {
+    "wakeup": ["Estou aqui", "Como posso ajudar?"],
+    "processing": ["Um segundo", "Um momento"]
+  },
+  "en": {
+    "wakeup": ["Yes?", "I'm listening"],
+    "processing": ["One second", "One moment"]
+  }
+}
+```
+
+`wakeup` covers the wake word and the continued conversation, `processing` the thinking moment. A language without a list keeps the chime — there is no fallback to another language. The file is read at startup and again whenever it changes.
+
+</details>
+
+<details>
 <summary><b>Peripherals</b></summary>
 
 | Parameter | Environment variable | Description | Default |

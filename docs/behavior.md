@@ -10,6 +10,7 @@ For the list of Home Assistant entities see [configuration.md](configuration.md)
 
 - [Basics: three audio channels](#basics-three-audio-channels)
 - [Talking to the assistant](#talking-to-the-assistant)
+- [Spoken acknowledgements](#spoken-acknowledgements)
 - [Music and media playback](#music-and-media-playback)
   - [Sendspin player](#sendspin-player)
 - [Announcements](#announcements)
@@ -93,6 +94,17 @@ Details:
 - **No wake word active.** When both wake word selects in Home Assistant are set to *No wake word*, no wake word starts the assistant, and LVA keeps running without any load. A button cannot start listening either, as it does not while muted. The stored wake words are then empty, so after a restart the default wake words (`--wake-model`) are active again.
 - **Default wake words.** `--wake-model` fills the first slot and `--wake-model-2` the second one, but only while no wake words are stored yet (first start, or after the preferences file was removed) or none of the stored wake words can be loaded (for example a custom wake word whose file was deleted). The default wake words then replace the stored ones in `preferences.json`. Once the active wake words are stored, the choice made in Home Assistant is kept and both options are ignored. Without `--wake-model-2` (the default), only one wake word is active. If it is unknown, fails to load or is the same as the first wake word, it is skipped with a log message and the assistant starts with one wake word.
 - **Default wake words in Home Assistant.** When Home Assistant sets the device up, its wake word selects miss the first configuration handshake and show *No wake word*, although the default wake word is active. So whenever LVA starts with its default wake words (nothing stored, or none of the stored wake words could be loaded), it goes through the same steps as after a rename (see *Reloading the wake word list in Home Assistant*): it closes the connection 1 s after the next handshake, and in the handshake after that it reports only the first active wake word, so Home Assistant shows it in its first select. This is stored in `preferences.json` until done, so it also works if LVA restarts before Home Assistant sets the device up. With `--wake-model-2`, the second select stays at *No wake word* while LVA listens for both, and a warning says to choose it again. If the device was already set up in Home Assistant, this only means one extra reconnect after such a start.
+
+---
+
+## Spoken acknowledgements
+
+With the **Spoken Acknowledgement** switch of the device (off by default) the sounds that acknowledge a spoken moment are replaced by a randomly picked spoken phrase: the chime after the **wake word**, the sound of a **continued conversation** (the assistant listens again after a reply) and the **processing** sound (the assistant thinks). The same phrase is never spoken twice in a row. With the switch off, without phrases for the language in use, or when Home Assistant cannot speak them, the usual sounds play — nothing else changes.
+
+- **The voice and the language follow the selected assistant.** LVA runs as a Home Assistant add-on and uses the token the Supervisor injects to ask which voice assistant is selected on the device; every phrase is synthesised with that assistant's TTS engine, voice and language. Switching the assistant switches the acknowledgement with it. The entities *Assistant*, *TTS Language* and *TTS Voice* of the device show what is in use (re-read every minute).
+- **The phrases** ship with LVA (Portuguese and English, for the wake word and the processing moment). An optional JSON file `wakeup_ack.json` next to the preferences file replaces them per language and per moment, see [configuration.md](configuration.md#wake-word-acknowledgement-phrases). A language whose list has no phrases keeps the chime for those moments — there is no fallback to another language.
+- **A question is its own acknowledgement.** When the reply of the assistant is itself a question (it opens the microphone again for the answer), no phrase and no sound plays there — the question is the invitation.
+- **The phrase plays when it is ready.** Home Assistant synthesises it first (about a second): until then nothing is heard, and the microphone opens after the phrase finished. When it cannot be spoken — no phrases for the language, or Home Assistant does not answer — the sound of the moment plays instead, so a conversation is never blocked. A phrase whose moment is over before it is ready is dropped, never played.
 
 ---
 

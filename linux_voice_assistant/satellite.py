@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Iterable
 from functools import partial
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 # pylint: disable=no-name-in-module
 from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
@@ -51,6 +51,7 @@ from pyopen_wakeword import OpenWakeWord
 from .api_server import APIServer
 from .entity import (
     SENDSPIN_URI_PREFIX,
+    AssistantTextEntity,
     ButtonEventSensorEntity,
     ButtonLockEntity,
     LEDLightEntity,
@@ -62,6 +63,7 @@ from .entity import (
     WakeWord1SensitivityNumberEntity,
     WakeWord2SensitivityNumberEntity,
 )
+from .ha_gateway import AssistantInfo
 from .home_assistant_time import check_clock_offset, clock_offset, request_time_periodically
 from .models import DetectionResult, ServerState
 from .network import describe_peer
@@ -72,12 +74,18 @@ from .wake_word.wake_word_detection import has_active_wake_word, stored_slot_sen
 from .wake_word.wake_word_download import describe_external_wake_word, download_external_wake_word, external_wake_word_id, is_supported, wake_words_to_download
 from .wake_word.wake_word_names import name_for_wake_word_id, offered_wake_words
 from .wake_word.wake_word_reload import RECONNECT_DELAY_SECONDS, HandshakeAction, WakeWordListReload, handshake_action, reported_active_wake_words
+from .wakeup_ack import KIND_FOR_MOMENT, MOMENT_CONTINUED_CONVERSATION, MOMENT_PROCESSING, MOMENT_WAKEUP
 
 _LOGGER = logging.getLogger(__name__)
 
 # Error code Home Assistant sends to the satellites that lost a wake word to another one
 # (homeassistant/components/assist_pipeline, DuplicateWakeUpDetectedError).
 _STOP_WORD_OWNER = "speech"
+
+# The selected voice assistant is shown in entities and re-read in this interval
+_ASSISTANT_REFRESH_SECONDS = 60.0
+
+
 _DUPLICATE_WAKE_UP_CODE = "duplicate_wake_up_detected"
 
 PROTO_TO_MESSAGE_TYPE = {v: k for k, v in MESSAGE_TYPE_TO_PROTO.items()}
@@ -194,6 +202,52 @@ class VoiceSatelliteProtocol(APIServer):
         thinking_sound_switch.update_get_thinking_sound_enabled(lambda: self.state.thinking_sound_enabled)
         thinking_sound_switch.update_set_thinking_sound_enabled(self._set_thinking_sound_enabled)
         thinking_sound_switch.sync_with_state()
+
+        # Add/update the spoken acknowledgement switch (a spoken phrase instead of the wake word chime)
+        existing_spoken_ack_switches = [entity for entity in self.state.entities if isinstance(entity, ThinkingSoundEntity) and entity.object_id == "spoken_ack"]
+        spoken_ack_switch = self.state.spoken_ack_entity
+        if spoken_ack_switch is None:
+            spoken_ack_switch = ThinkingSoundEntity(
+                server=self,
+                key=len(state.entities),
+                name="Spoken Acknowledgement",
+                object_id="spoken_ack",
+                get_thinking_sound_enabled=lambda: self.state.spoken_ack_enabled,
+                set_thinking_sound_enabled=self._set_spoken_ack_enabled,
+            )
+            self.state.entities.append(spoken_ack_switch)
+            self.state.spoken_ack_entity = spoken_ack_switch
+        elif spoken_ack_switch not in self.state.entities:
+            self.state.entities.append(spoken_ack_switch)
+        for extra_spoken_ack in existing_spoken_ack_switches[1:]:
+            self.state.entities.remove(extra_spoken_ack)
+
+        self.state.spoken_ack_enabled = bool(getattr(self.state.preferences, "spoken_ack", 0))
+        spoken_ack_switch.server = self
+        spoken_ack_switch.update_get_thinking_sound_enabled(lambda: self.state.spoken_ack_enabled)
+        spoken_ack_switch.update_set_thinking_sound_enabled(self._set_spoken_ack_enabled)
+        spoken_ack_switch.sync_with_state()
+
+        # Read-only entities that show the selected voice assistant (ha_gateway.py)
+        self._assistant_info: Optional[AssistantInfo] = self.state.ha_gateway.cached_info() if self.state.ha_gateway is not None else None
+        for object_id, name, icon, field in (
+            ("assistant", "Assistant", "mdi:account-voice", "name"),
+            ("tts_language", "TTS Language", "mdi:translate", "language"),
+            ("tts_voice", "TTS Voice", "mdi:account-music", "voice"),
+        ):
+            existing = next((entity for entity in self.state.entities if isinstance(entity, AssistantTextEntity) and entity.object_id == object_id), None)
+            if existing is not None:
+                continue
+            self.state.entities.append(
+                AssistantTextEntity(
+                    server=self,
+                    key=len(state.entities),
+                    name=name,
+                    object_id=object_id,
+                    get_value=self._assistant_text(field),
+                    icon=icon,
+                )
+            )
 
         # Add/update Wake Word 1 sensitivity number entity
         sensitivity_1_entity = self.state.sensitivity_1_number_entity
@@ -364,6 +418,7 @@ class VoiceSatelliteProtocol(APIServer):
         # HA ended the run after speech recognition, so something else (e.g. an automation) handles the transcript.
         self._intent_started = False
         self._stt_text_received = False
+        self._tts_text = ""  # the last spoken reply, deciding whether a follow-up needs an acknowledgement
         self._continue_conversation = False
         self._announce_ducking = False
         # Phrase that started the conversation. HA selects the pipeline from it, so a
@@ -541,6 +596,13 @@ class VoiceSatelliteProtocol(APIServer):
             pass
         self.state.preferences.save(self.state.preferences_path)
 
+    def _set_spoken_ack_enabled(self, new_state: bool) -> None:
+        """Turn the spoken wake word acknowledgement on or off; off keeps the chime."""
+        self.state.spoken_ack_enabled = bool(new_state)
+        self.state.preferences.spoken_ack = 1 if self.state.spoken_ack_enabled else 0
+        _LOGGER.debug("Spoken wake word acknowledgement %s", "enabled" if self.state.spoken_ack_enabled else "disabled")
+        self.state.preferences.save(self.state.preferences_path)
+
     def _set_button_controls_locked(self, new_state: bool) -> None:
         self.state.button_controls_locked = bool(new_state)
         self.state.preferences.button_controls_locked = 1 if self.state.button_controls_locked else 0
@@ -628,12 +690,14 @@ class VoiceSatelliteProtocol(APIServer):
             # Play optional audible thinking sound
             if self.state.thinking_sound_enabled:
                 processing = getattr(self.state, "processing_sound", None)
-                if processing:
-                    _LOGGER.debug("Playing processing sound: %s", processing)
+                spoken = self._spoken_ack(MOMENT_PROCESSING, None, processing)
+                if spoken or processing:
+                    _LOGGER.debug("Playing processing sound: %s", processing or "spoken")
                     self.state.stop_word.is_active = True  # type: ignore[attr-defined]
                     self._processing = True
                     self.duck()
-                    self.state.tts_player.play(self.state.processing_sound)
+                    if not spoken and processing:
+                        self.state.tts_player.play(processing)
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -658,6 +722,7 @@ class VoiceSatelliteProtocol(APIServer):
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START:
             tts_text = data.get("text", "").strip()
+            self._tts_text = tts_text
             if tts_text:
                 self._emit(LVAEvent.TTS_TEXT, {"text": tts_text})
                 _LOGGER.debug("TTS response text: %s", tts_text)
@@ -874,15 +939,20 @@ class VoiceSatelliteProtocol(APIServer):
         self._emit(LVAEvent.WAKE_WORD_DETECTED, self._detection_event_data(detection))
         self.duck()
         self.state.timer_alarm.stop_ringing(report_idle=False)
+
+        def done() -> None:
+            self._on_wakeup_sound_finished(wake_word_phrase)
+
+        if self._spoken_ack(MOMENT_WAKEUP, done, self.state.wakeup_sound):
+            return
+
+        wakeup_sound = self.state.wakeup_sound
         if self.state.listen_during_wake_sound:
             _LOGGER.debug("Starting audio streaming immediately (listen_during_wake_sound enabled)")
-            self.state.tts_player.play(self.state.wakeup_sound)
+            self.state.tts_player.play(wakeup_sound)
             self._start_audio_streaming(wake_word_phrase)
         else:
-            self.state.tts_player.play(
-                self.state.wakeup_sound,
-                done_callback=lambda: self._on_wakeup_sound_finished(wake_word_phrase),
-            )
+            self.state.tts_player.play(wakeup_sound, done_callback=done)
 
     @staticmethod
     def _detection_event_data(detection: Optional[DetectionResult]) -> Optional[Dict[str, Any]]:
@@ -893,6 +963,67 @@ class VoiceSatelliteProtocol(APIServer):
         if detection is None:
             return None
         return {"wake_word_id": detection.wake_word_id, "slot": detection.slot, "score": detection.score}
+
+    def _spoken_ack(self, moment: str, done_callback: Optional[Callable[[], None]], fallback: Optional[str]) -> bool:
+        """
+        Play a spoken acknowledgement for a moment: a phrase of the selected assistant's
+        language, in its voice, synthesised by Home Assistant (see ha_gateway.py). Nothing
+        is heard until the phrase is ready; when it cannot be spoken, the fallback sound
+        plays instead so the conversation is never blocked. The phrase is picked and
+        fetched in its own thread.
+        :param moment: ``wakeup``, ``continued_conversation`` or ``processing``.
+        :param done_callback: Called when the phrase or the fallback has finished playing, if any.
+        :param fallback: The sound to play instead, if any.
+        :return: True when the acknowledgement is on its way and the caller should not play a sound itself.
+        """
+        store = self.state.phrase_store
+        gateway = self.state.ha_gateway
+        if not self.state.spoken_ack_enabled or store is None or gateway is None or not gateway.available():
+            return False
+
+        guards = {
+            MOMENT_WAKEUP: lambda: self._pipeline_active and not self._is_streaming_audio,
+            MOMENT_CONTINUED_CONVERSATION: lambda: self._pipeline_active,
+            MOMENT_PROCESSING: lambda: self._intent_started and not self._tts_played,
+        }
+        threading.Thread(
+            target=self._deliver_spoken_ack,
+            args=(moment, done_callback, fallback, guards.get(moment, lambda: True)),
+            daemon=True,
+            name="spoken-ack",
+        ).start()
+        return True
+
+    def _deliver_spoken_ack(self, moment: str, done_callback: Optional[Callable[[], None]], fallback: Optional[str], wanted: Callable[[], bool]) -> None:
+        """
+        Speak the acknowledgement, or play the fallback sound. Runs in its own thread;
+        a phrase whose moment is over is dropped, never played.
+        """
+        store = self.state.phrase_store
+        gateway = self.state.ha_gateway
+        phrase: Optional[str] = None
+        url: Optional[str] = None
+        try:
+            info = gateway.assistant_info() if gateway is not None else None
+            if store is not None and gateway is not None:
+                phrase = store.pick(KIND_FOR_MOMENT[moment], info.language if info is not None else "")
+                if phrase is not None:
+                    url = gateway.tts_url(phrase)
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.exception("Speaking the wake word acknowledgement failed")
+
+        if not wanted():
+            _LOGGER.debug("The wake word acknowledgement for %s arrived after its moment, dropping it", moment)
+            return
+
+        if url is not None:
+            _LOGGER.debug("Speaking the wake word acknowledgement %r for %s", phrase, moment)
+            self.state.tts_player.play(url, done_callback=done_callback)
+        elif fallback:
+            _LOGGER.debug("Keeping the sound of %s: there is no spoken acknowledgement", moment)
+            self.state.tts_player.play(fallback, done_callback=done_callback)
+        elif done_callback is not None:
+            done_callback()
 
     def _start_audio_streaming(self, wake_word_phrase: str) -> None:
         """Start streaming audio during wake sound detection."""
@@ -1001,16 +1132,28 @@ class VoiceSatelliteProtocol(APIServer):
                     self.unduck()
                     return
 
-                if not (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound):
+                if self._tts_text.rstrip().endswith("?"):
+                    # The reply is itself an invitation to answer: no phrase, just listen
+                    _LOGGER.debug("Continuing conversation without a sound: the reply is a question")
+                    self._send_continued_conversation_request()
+                    return
+
+                fallback = self.state.continue_conversation_sound if (self.state.continue_conversation_sound_enabled and self.state.continue_conversation_sound) else None
+                if self._spoken_ack(MOMENT_CONTINUED_CONVERSATION, self._on_continued_conversation_sound_finished, fallback):
+                    return
+
+                sound = fallback
+
+                if not sound:
                     self._send_continued_conversation_request()
                 elif self.state.listen_during_wake_sound:
                     _LOGGER.debug("Playing continued conversation sound while listening (listen_during_wake_sound enabled)")
-                    self.state.tts_player.play(self.state.continue_conversation_sound)
+                    self.state.tts_player.play(sound)
                     self._send_continued_conversation_request()
                 else:
                     # The sound plays first, so the microphone does not stream it back to Home Assistant
                     _LOGGER.debug("Playing continued conversation sound before listening")
-                    self.state.tts_player.play(self.state.continue_conversation_sound, done_callback=self._on_continued_conversation_sound_finished)
+                    self.state.tts_player.play(sound, done_callback=self._on_continued_conversation_sound_finished)
 
             threading.Timer(self.state.continue_conversation_delay, _start_continued_conversation).start()
         elif pipeline_ended and self.state.pipeline_ended_sound:
@@ -1071,6 +1214,32 @@ class VoiceSatelliteProtocol(APIServer):
         self.state.unduck_music(owner=owner)
         if owner != "timer":
             self.state.alarm_player.unduck(owner=owner)
+
+    def _assistant_text(self, field: str) -> Callable[[], str]:
+        """A reader for one value of the selected voice assistant (name, language or voice)."""
+
+        def value() -> str:
+            info = self._assistant_info
+            if info is None:
+                return ""
+            return {"name": info.name, "language": info.language, "voice": info.tts_voice or info.tts_engine}[field]
+
+        return value
+
+    async def _refresh_assistant_entities(self) -> None:
+        """Keep the assistant entities up to date; the user may switch the assistant."""
+        while True:
+            await asyncio.sleep(_ASSISTANT_REFRESH_SECONDS)
+            gateway = self.state.ha_gateway
+            loop = self._loop
+            if gateway is None or loop is None:
+                continue
+            info = await loop.run_in_executor(None, gateway.assistant_info)
+            if info != self._assistant_info:
+                self._assistant_info = info
+                for entity in self.state.entities:
+                    if isinstance(entity, AssistantTextEntity):
+                        entity.push_state()
 
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
@@ -1192,6 +1361,7 @@ class VoiceSatelliteProtocol(APIServer):
 
             if self._loop is not None and self._time_requests is None:
                 self._time_requests = self._loop.create_task(request_time_periodically(self.send_messages))
+                self._loop.create_task(self._refresh_assistant_entities())
 
     def _request_timer_list(self) -> None:
         call_id = self.state.timer_sync.start_request()
